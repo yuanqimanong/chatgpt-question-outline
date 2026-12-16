@@ -495,6 +495,35 @@ test('reader moves between rounds, resumes progress and locates the same paragra
   assert.ok(y < 100 && y > -110, String(y));
 });
 
+test('stars, local opt-in, settings, history and keyboard return never store question text', async t => {
+  const page = await fixture(t);
+  await page.locator('main').evaluate(el => {el.scrollTop=435;});
+  const tick = page.locator('.tick').nth(7);
+  await tick.hover();
+  await page.locator('button[aria-label="收藏提问"]').click();
+  assert.ok(await tick.evaluate(el=>el.hasAttribute('data-star')));
+  assert.equal(await page.evaluate(()=>localStorage.length),0);
+  await page.locator('[aria-label="导航设置与性能"]').click();
+  await page.locator('[name=keep]').check();
+  await page.locator('[name=size]').selectOption('18');
+  await page.waitForFunction(()=>localStorage.getItem('chatgpt-question-outline:stars'));
+  assert.doesNotMatch(await page.evaluate(()=>JSON.stringify(localStorage)),/alpha|Q7/);
+  await page.locator('.tool-tabs').getByText('收藏').click();
+  await page.locator('.hit').click();
+  await page.waitForFunction(()=>document.querySelector('main').scrollTop===2158);
+  await page.keyboard.press('Alt+j');
+  await page.waitForFunction(()=>document.querySelector('main').scrollTop===435);
+  await tick.hover();
+  await page.locator('.reader-button').click();
+  const bubble = page.locator('article:popover-open [data-user-message-bubble]');
+  assert.equal(await bubble.evaluate(el=>getComputedStyle(el).fontSize),'18px');
+  await page.locator('.reader-header').getByText('设置').click();
+  await page.locator('[name=width]').selectOption('640');
+  assert.equal((await bubble.boundingBox()).width,640);
+  await page.keyboard.press('Escape');
+  assert.ok(await page.locator('article:popover-open').isVisible());
+});
+
 test('render a sample conversation without accessing a real account', async t => {
   const html = pane('alpha', 8).replace('alpha Q2', example).replace('alpha A2', `
     <div class="markdown"><p>先让孩子遇见一个小谜题，再让他们亲手找到答案。</p>
@@ -523,8 +552,9 @@ test('render a sample conversation without accessing a real account', async t =>
   }
   await page.locator('.reader-button').click();
   await page.locator('[data-question-outline-reading] table').waitFor();
+  await page.setViewportSize({width:960,height:544});
+  await page.waitForFunction(() => document.querySelector('article:popover-open .markdown').clientWidth === 696);
   if (process.env.UPDATE_SCREENSHOTS === '1') {
-    await page.setViewportSize({width:960,height:544});
     await page.screenshot({path:'docs/reader.png'});
   }
 });

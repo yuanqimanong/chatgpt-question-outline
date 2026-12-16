@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ChatGPT 提问导航
 // @namespace    chatgpt-question-outline
-// @version      2.6.0
+// @version      2.7.0
 // @description  在对话左侧定位提问，悬停预览并单独打开一轮问答。
 // @match        https://chatgpt.com/*
 // @noframes
@@ -43,7 +43,7 @@
 
   const host = document.createElement('div');
   host.id = hostId;
-  host.dataset.version = '2.6.0';
+  host.dataset.version = '2.7.0';
   host.hidden = true;
   const shadow = host.attachShadow({ mode: 'open' });
   const sheet = new CSSStyleSheet();
@@ -348,6 +348,15 @@
       .reader-header strong { font-size:13px; }
       .reader-header .tool, .reader-close { font-size:12px; padding:4px 5px; }
     }
+    .preview-footer .tool { padding:4px; }
+    .tick[data-star]::after { content:''; width:4px; height:4px; flex:none; border-radius:50%; margin-left:3px; background:#d29837; }
+    .preview-footer .tool[aria-pressed=true] svg path { fill:#dfa53d; stroke:#b97813; }
+    .option { display:flex; align-items:center; gap:16px; justify-content:space-between; padding:11px 6px; cursor:pointer; }
+    .option + .option { border-top:1px solid var(--edge); }
+    .option small { display:block; font-size:12px; margin-top:3px; color:var(--muted); }
+    .option select { background:var(--outline-paper); color:inherit; border:1px solid var(--edge); border-radius:7px; padding:5px; }
+    .option input { width:17px; height:17px; flex:none; accent-color:var(--outline-active); }
+    .section-title { display:block; color:var(--outline-active); font-size:12px; margin:14px 6px 0; }
     @media (print) { :host { display: none !important; } }
   `);
   shadow.adoptedStyleSheets = [sheet];
@@ -595,6 +604,7 @@
   function visit(i, target) {
     closeTools();
     if (!target?.isConnected || !scroller) return jumpToQuestion(i);
+    rememberVisit();
     hidePreview();
     operation++;
     scroller.scrollTo({top:scroller.scrollTop + targetTop(target) - scrollViewportTop(scroller) - jumpOffset, behavior:'instant'});
@@ -687,7 +697,10 @@
   document.addEventListener('keydown', event => {
     if (event.isComposing || event.defaultPrevented || !event.altKey || event.ctrlKey || event.metaKey ||
         event.shiftKey || !questions.length || reader.open || host.hidden) return;
-    if (event.code === 'KeyQ') {
+    if (event.code === 'KeyJ' && visits.length) {
+      event.preventDefault();
+      goBack();
+    } else if (event.code === 'KeyQ') {
       event.preventDefault();
       if (toolPage) closeTools();
       else openTools('查找');
@@ -747,7 +760,7 @@
   function rememberReading() {
     if (!readerQuestion || !readingReady) return;
     const area = readerArea();
-    savedReading.set(readerQuestion.key || readerQuestion.target, area.scrollTop);
+    if (prefs.resume && (nativeReader || reader.open)) savedReading.set(getId(readerQuestion), area.scrollTop);
     readingReady = false;
   }
 
@@ -782,6 +795,11 @@
     const live = nativeReader && anchor ? anchor : null;
     const content = anchor?.textContent.trim();
     const entry = questions[index];
+    if (readerReturn) {
+      const {anchor,top,viewportOffset} = readerReturn;
+      visits.unshift({id:getId(anchor),top,offset:viewportOffset});
+      if (visits.length > 40) visits.pop();
+    } else rememberVisit();
     readerReturn = null;
     reader.close();
     endReader();
@@ -794,6 +812,180 @@
       if (!target) return jumpToQuestion(index);
       scroller.scrollTo({top:scroller.scrollTop + targetTop(target) - scrollViewportTop(scroller) - jumpOffset - offset, behavior:'instant'});
     })();
+  }
+
+
+  // 历史仅属于当前对话，收藏默认在内存中。可选持久化仅写入不透明定位值。
+  const prefKey = hostId + ':preferences';
+  const pinKey = hostId + ':stars';
+  const defaults = { resume:true, keep:false, size:0, width:0 };
+  const prefs = {...defaults};
+  try {
+    const data = JSON.parse(localStorage.getItem(prefKey) || '{}');
+    for (const [key, value] of Object.entries(defaults)) {
+      if (typeof value === 'boolean' && typeof data[key] === 'boolean') prefs[key] = data[key];
+    }
+    if ([15,16,18,20].includes(data.size)) prefs.size = data.size;
+    if ([640,800,960].includes(data.width)) prefs.width = data.width;
+  } catch { /* 浏览器限制存储时保持内存模式。 */ }
+
+  const stars = new Set();
+  const visits = [];
+  const starButton = icon('收藏提问', 'M12 3 14.8 8.8 21 9.7 16.5 14.2 17.6 20.6 12 17.6 6.4 20.6 7.5 14.2 3 9.7 9.2 8.8Z', () => toggleStar(previewIndex));
+  const settingsButton = icon('导航设置与性能', 'M3 7h4m4 0h10M3 17h10m4 0h4M11 7a2 2 0 1 1-4 0 2 2 0 1 1 4 0M17 17a2 2 0 1 1-4 0 2 2 0 1 1 4 0', () => openTools('设置'));
+  previewFooter.append(starButton,settingsButton);
+  readerClose.before(button('设置', () => openTools('设置')));
+  tools.set('收藏', () => showList(false));
+  tools.set('历史', () => showList(true));
+  tools.set('设置', showSettings);
+  const getId = q => q?.key || q?.target;
+  let hashed = new Map();
+  let pinGeneration = 0;
+  let storeFailed = false;
+
+  function savePrefs() {
+    try { localStorage.setItem(prefKey, JSON.stringify(prefs)); }
+    catch { storeFailed = true; }
+  }
+
+  function paintStars() {
+    for (const [i,tick] of ticks.entries()) tick.toggleAttribute('data-star',stars.has(getId(questions[i])));
+    const active = stars.has(getId(questions[previewIndex]));
+    starButton.setAttribute('aria-pressed',String(active));
+    starButton.title = active ? '取消收藏' : '收藏提问';
+  }
+
+  function readStars() {
+    try {
+      const ids = JSON.parse(localStorage.getItem(pinKey) || '[]');
+      return new Set(Array.isArray(ids) ? ids.filter(id=>typeof id==='string' && /^[0-9a-f]{32}$/.test(id)) : []);
+    } catch { storeFailed = true; return new Set(); }
+  }
+
+  async function syncStars() {
+    if (!prefs.keep || !crypto.subtle) return;
+    const generation = ++pinGeneration;
+    const encoder = new TextEncoder();
+    const scope = path.match(/\/(?:c|share)\/([^/]+)/)?.[1];
+    const keys = questions.map(q => q.key).filter(Boolean);
+    for (const key of keys) {
+      if (hashed.has(key)) continue;
+      const raw = await crypto.subtle.digest('SHA-256',encoder.encode(JSON.stringify([scope,key])));
+      if (generation !== pinGeneration) return;
+      const digest = [...new Uint8Array(raw,0,16)].map(b=>b.toString(16).padStart(2,'0')).join('');
+      hashed.set(key,digest);
+    }
+    const stored = readStars();
+    let dirty = false;
+    for (const [key,id] of hashed) {
+      if (stored.has(id) && !changedStars.has(key)) stars.add(key);
+      if (stars.has(key) && !stored.has(id)) {
+        stored.add(id);
+        dirty = true;
+      } else if (!stars.has(key) && changedStars.has(key) && stored.delete(id)) dirty = true;
+    }
+    if (dirty) {
+      try { localStorage.setItem(pinKey,JSON.stringify([...stored].slice(-2000))); }
+      catch { storeFailed = true; }
+    }
+    paintStars();
+  }
+  const changedStars = new Set();
+
+  function toggleStar(i) {
+    const id = getId(questions[i]);
+    if (!id) return;
+    if (stars.has(id)) stars.delete(id);
+    else stars.add(id);
+    changedStars.add(id);
+    paintStars();
+    void syncStars();
+  }
+
+  function rememberVisit() {
+    if (!scroller || !questions[activeIndex]) return;
+    const row = questions[activeIndex];
+    const top = scroller.scrollTop;
+    if (visits.length && Math.abs(visits[0].top - top) < 5) return;
+    visits.unshift({id:getId(row),top,offset:(geometry?.offsets[activeIndex] || 0) - top});
+    if (visits.length > 40) visits.pop();
+  }
+
+  function goBack(item = visits[0]) {
+    if (!item || !scroller) return;
+    closeTools();
+    hidePreview();
+    const entry = questions.find(q => getId(q) === item.id);
+    const request = ++operation;
+    visits.splice(0,visits.indexOf(item)+1);
+    if (entry) void locateQuestion(entry,request,item.offset);
+    else scroller.scrollTo({top:item.top,behavior:'instant'});
+  }
+
+  function showList(history) {
+    const list = history ? visits : [...stars].map(id=>({id}));
+    body.append(part('p','note',history ? '仅记录本页跳转前的位置 · Alt+J 返回上次位置' :
+      '收藏当前对话的提问 · 在预览中点击星标'));
+    let count = 0;
+    for (const item of list) {
+      const index = questions.findIndex(q=>getId(q) === item.id);
+      if (index < 0) continue;
+      count++;
+      const label = '第 ' + (index+1) + ' 条' + (history && count === 1 ? ' · 返回上次位置' : '');
+      body.append(resultItem(label, questions[index].text, '', () => {
+        if (history) goBack(item);
+        else visit(questions.findIndex(q=>getId(q) === item.id));
+      }));
+    }
+    if (!count) body.append(part('p','note', history ? '还没有跳转记录。' : '还没有收藏的提问。'));
+  }
+
+  function option(key, label, hint, values) {
+    const wrap = part('label','option');
+    const text = part('span','',label);
+    if (hint) text.append(part('small','',hint));
+    const field = part(values ? 'select' : 'input');
+    field.name = key;
+    if (values) {
+      for (const value of values) field.add(new Option(value ? value + ' px' : '跟随原文',value));
+      field.value = prefs[key];
+    } else {
+      field.type = 'checkbox';
+      field.checked = prefs[key];
+    }
+    wrap.append(text,field);
+    field.addEventListener('change', () => {
+      prefs[key] = values ? Number(field.value) : field.checked;
+      if (key === 'keep') {
+        pinGeneration++;
+        if (prefs.keep) void syncStars();
+        else {
+          try { localStorage.removeItem(pinKey); } catch { storeFailed = true; }
+        }
+      }
+      if (key === 'resume' && !prefs.resume) savedReading.clear();
+      savePrefs();
+      applyPreferences();
+      if (storeFailed) body.append(part('p','note','浏览器限制了本地存储，设置可能无法保留。'));
+    });
+    body.append(wrap);
+  }
+
+  function showSettings() {
+    body.append(part('strong','section-title','轻量阅读'));
+    option('size','正文字号','', [0,15,16,18,20]);
+    option('width','阅读宽度','', [0,640,800,960]);
+    option('resume','继续上次阅读','在当前对话中记住每条回答的滚动位置');
+    if (!reader.open) {
+      body.append(part('strong','section-title','本机收藏'));
+      option('keep','刷新后保留收藏','只保存定位标识的哈希值。关闭后清除本机所有持久收藏，当前页仍保留。');
+    }
+  }
+
+  function applyPreferences() {
+    readerContent.style.maxWidth = prefs.width ? 'min(100% - 40px,' + prefs.width + 'px)' : '';
+    readerContent.style.fontSize = prefs.size ? prefs.size + 'px' : readerContent.dataset.baseSize || '';
+    sizeReader();
   }
 
 
@@ -1351,14 +1543,17 @@
   const readerResize = new ResizeObserver(sizeReader);
   function sizeReader() {
     if (!nativeReader) return;
-    const { turn, source, width, initial, limit } = nativeReader;
+    const { turn, source, initial, limit, gap } = nativeReader;
     const css = nativeSheet.cssRules[0].style;
     const available = source.clientWidth || initial;
-    const measured = Math.min(limit, Math.max(1, width + available - initial));
+    const measured = Math.min(limit, Math.max(1, available - gap));
     const gutter = turn.offsetWidth - turn.clientWidth;
     const header = Math.ceil(readerHeader.getBoundingClientRect().height);
     css.setProperty('--outline-header', header + 'px');
-    css.setProperty('--outline-width', measured + 'px');
+    css.setProperty('--outline-width', (prefs.width || measured) + 'px');
+    const text = nativeSheet.cssRules[1].style;
+    if (prefs.size) text.setProperty('font-size', prefs.size + 'px', 'important');
+    else text.removeProperty('font-size');
     css.setProperty('--outline-gutter', gutter + 'px');
     scheduleProgress();
   }
@@ -1369,11 +1564,15 @@
     const width = turn.clientWidth;
     const source = turn.parentElement.clientWidth ? turn.parentElement : scroller;
     const extra = style.boxSizing === 'border-box' ? 0 : parseFloat(style.paddingLeft) + parseFloat(style.paddingRight);
-    const limit = style.maxWidth.endsWith('px') ? parseFloat(style.maxWidth) + extra : Infinity;
+    const initial = source.clientWidth;
+    // 正文达到上限后，外侧空白是居中余量，不能当成永久的左右内边距。
+    const limit = style.maxWidth.endsWith('px') ? parseFloat(style.maxWidth) + extra :
+      initial - width > 60 ? width : Infinity;
+    const gap = width >= limit - 1 ? 0 : Math.max(0, initial - width);
     const spacer = /^(absolute|fixed)$/.test(style.position) ? null : document.createElement('div');
     nativeReader = {
       turn, spacer, oldTabIndex: turn.getAttribute('tabindex'), top: scroller.scrollTop, container: scroller,
-      source, width, initial: source.clientWidth, limit,
+      source, initial, limit, gap,
     };
     if (spacer) {
       spacer.setAttribute('aria-hidden', 'true');
@@ -1408,6 +1607,7 @@
           background: transparent !important;
           outline: none !important;
         }
+        [${readingAttr}]:popover-open :is(p,li,[data-user-message-bubble="true"]) {}
       `);
       document.adoptedStyleSheets = [...document.adoptedStyleSheets, nativeSheet];
       // 模态 dialog 会令外部的原轮次失去交互能力，改用普通全屏阅读底板。
@@ -1480,7 +1680,8 @@
     answer.setAttribute('aria-label', '回答');
     const textStyle = getComputedStyle(question.target);
     readerContent.style.fontFamily = textStyle.fontFamily;
-    readerContent.style.fontSize = textStyle.fontSize;
+    readerContent.dataset.baseSize = textStyle.fontSize;
+    applyPreferences();
     for (const child of range.commonAncestorContainer.childNodes) copyReadingContent(child, answer, range, codeSources);
     if (!answer.textContent.trim() && !answer.querySelector('img,hr')) {
       const status = document.createElement('p');
@@ -1808,6 +2009,9 @@
     resetChapters();
     excerpt.textContent = questions[index].text;
     previewIndex = index;
+    const starred = stars.has(getId(questions[index]));
+    starButton.setAttribute('aria-pressed',String(starred));
+    starButton.title = starred ? '取消收藏' : '收藏提问';
     preview.hidden = false;
     if (scrollFrame) cancelAnimationFrame(scrollFrame);
     updatePosition();
@@ -1817,6 +2021,7 @@
   function jumpToQuestion(index) {
     const question = questions[index];
     if (!question) return;
+    rememberVisit();
     const request = ++operation;
     readerReturn = null;
     hidePreview();
@@ -1851,6 +2056,8 @@
         return tick;
       });
       while (rail.children.length > ticks.length) rail.lastElementChild.remove();
+      paintStars();
+      void syncStars();
     }
     const anchor = questions.find(question => question.target)?.target;
     const nextScroller = root ? findScroller(anchor?.closest(turnBoundary) ?? anchor ?? root) : null;
@@ -1930,6 +2137,11 @@
     if (path !== pathname) {
       knownQuestions.clear();
       savedReading.clear();
+      visits.length = 0;
+      stars.clear();
+      changedStars.clear();
+      hashed.clear();
+      pinGeneration++;
     }
     nativeIndex = null;
     path = pathname;
@@ -2000,6 +2212,10 @@
   readerButton.addEventListener('click', () => openReader(previewIndex));
   readerClose.addEventListener('click', () => reader.close());
   reader.addEventListener('close', endReader);
+  reader.addEventListener('cancel', () => rememberReading());
+  readerView.addEventListener('scroll', () => {
+    if (prefs.resume && reader.open && readingReady && !nativeReader) savedReading.set(getId(readerQuestion), readerView.scrollTop);
+  }, {passive:true});
   document.addEventListener('keydown', event => {
     if (nativeReader && !toolPage && event.key === 'Escape' && !event.defaultPrevented) {
       event.preventDefault();
