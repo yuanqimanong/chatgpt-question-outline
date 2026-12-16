@@ -73,6 +73,11 @@ test('first project question never paints over an open sidebar, even before the 
   await expectRail(page, 62);
 });
 
+async function openSearch(page) {
+  await page.locator('.tick').first().hover();
+  await page.locator('[aria-label="查找提问和回答"]').click();
+}
+
 async function expectRail(page, x, center = 400) {
   const rail = page.locator(host + ' nav');
   try {
@@ -458,7 +463,7 @@ test('chapters, full prompt and answer search use actual loaded text and jump to
   assert.equal(await page.locator('.chapter').count(),2);
   await page.locator('.chapter').last().click();
   assert.equal(Math.round((await page.locator('h3').boundingBox()).y),82);
-  await page.keyboard.press('Alt+q');
+  await openSearch(page);
   const field = page.locator('.tools input[type=search]');
   await field.fill('rareword');
   await page.locator('.hit mark').waitFor();
@@ -467,7 +472,7 @@ test('chapters, full prompt and answer search use actual loaded text and jump to
   await page.locator('.hit mark').filter({hasText:'Unusual'}).waitFor();
   await field.press('Enter');
   assert.equal(Math.round((await page.locator('main p').boundingBox()).y),82);
-  await page.keyboard.press('Alt+q');
+  await openSearch(page);
   await field.fill('#3');
   await field.press('Enter');
   await page.locator('.tick[aria-current][data-index="2"]').waitFor();
@@ -495,7 +500,7 @@ test('reader moves between rounds, resumes progress and locates the same paragra
   assert.ok(y < 100 && y > -110, String(y));
 });
 
-test('stars, local opt-in, settings, history and keyboard return never store question text', async t => {
+test('stars, local opt-in, settings, history and return never store question text', async t => {
   const page = await fixture(t);
   await page.locator('main').evaluate(el => {el.scrollTop=435;});
   const tick = page.locator('.tick').nth(7);
@@ -503,7 +508,7 @@ test('stars, local opt-in, settings, history and keyboard return never store que
   await page.locator('button[aria-label="收藏提问"]').click();
   assert.ok(await tick.evaluate(el=>el.hasAttribute('data-star')));
   assert.equal(await page.evaluate(()=>localStorage.length),0);
-  await page.locator('[aria-label="导航设置与性能"]').click();
+  await page.locator('[aria-label="导航设置"]').click();
   await page.locator('[name=keep]').check();
   await page.locator('[name=size]').selectOption('18');
   await page.waitForFunction(()=>localStorage.getItem('chatgpt-question-outline:stars'));
@@ -511,7 +516,9 @@ test('stars, local opt-in, settings, history and keyboard return never store que
   await page.locator('.tool-tabs').getByText('收藏').click();
   await page.locator('.hit').click();
   await page.waitForFunction(()=>document.querySelector('main').scrollTop===2158);
-  await page.keyboard.press('Alt+j');
+  await openSearch(page);
+  await page.locator('.tool-tabs').getByText('历史').click();
+  await page.locator('.hit').first().click();
   await page.waitForFunction(()=>document.querySelector('main').scrollTop===435);
   await tick.hover();
   await page.locator('.reader-button').click();
@@ -522,6 +529,77 @@ test('stars, local opt-in, settings, history and keyboard return never store que
   assert.equal((await bubble.boundingBox()).width,640);
   await page.keyboard.press('Escape');
   assert.ok(await page.locator('article:popover-open').isVisible());
+});
+
+test('page options are scoped, enabled by default and reversible without touching inline styles', async t => {
+  const page = await fixture(t,'<header id="page-header">Chat</header>' + pane('alpha').replace('alpha A0',
+    '<button>Copy</button><svg class="animate-fade-in"></svg>'),
+    'header {backdrop-filter:blur(12px)} main{scroll-behavior:smooth} button{transition:color .5s} svg{animation-duration:2s}');
+  const styles = () => page.evaluate(() => ['header','main','main button','svg'].map((sel,i) =>
+    getComputedStyle(document.querySelector(sel))[['backdropFilter','scrollBehavior','transitionDuration','animationDuration'][i]]));
+  assert.deepEqual(await styles(),['none','auto','0s','2s']);
+  await openSearch(page);
+  await page.locator('.tool-tabs').getByText('设置').click();
+  for (const name of ['blur','motion']) {
+    const box = page.locator('[name='+name+']');
+    assert.equal(await box.isChecked(),true);
+    await box.uncheck();
+  }
+  assert.deepEqual(await styles(),['blur(12px)','smooth','0.5s','2s']);
+  await page.reload();
+  await page.addScriptTag({path:script});
+  await page.locator('.tick').first().waitFor();
+  assert.deepEqual(await styles(),['blur(12px)','smooth','0.5s','2s']);
+  await openSearch(page);
+  await page.locator('.tool-tabs').getByText('设置').click();
+  await page.locator('[name=blur]').check();
+  assert.equal((await styles())[0],'none');
+  await page.evaluate(()=>history.pushState(null,'','/'));
+  await page.waitForFunction(()=>!document.adoptedStyleSheets.length);
+  assert.equal((await styles())[0],'blur(12px)');
+});
+
+test('initial discovery works before the polling fallback and no global hotkeys are bound', async t => {
+  const page = await fixture(t,'<div></div>','','/');
+  await page.evaluate(() => history.pushState(null,'','/c/alpha'));
+  await page.waitForTimeout(35);
+  await page.evaluate(html => document.body.insertAdjacentHTML('beforeend',html),pane('alpha',3));
+  await page.locator('.tick').first().waitFor({timeout:650});
+  for (const combo of ['Alt+q','Control+Alt+q','Alt+j','Control+Alt+j']) await page.keyboard.press(combo);
+  assert.equal(await page.locator('.tools').isVisible(),false);
+  await openSearch(page);
+  await page.locator('.tools input[type=search]').waitFor();
+  assert.deepEqual((await page.locator('.tool-tabs button').allTextContents()).slice(0,-1),['查找','收藏','历史','设置']);
+  assert.equal((await page.locator('.tools').boundingBox()).width,640);
+});
+
+test('chapter dialog wraps long titles, fits narrow screens and works in both reading views', async t => {
+  const titles = ['孩子为什么会觉得金属更凉？','开场提问与镜头安排','亲手试一试','准备材料','观察冰块融化的过程',
+    '从触感到传热，怎样把观察到的现象讲成孩子愿意继续追问的小故事？','最后一分钟的互动'];
+  const html = titles.map((text,i) => {
+    const tag = [0,2,5,6].includes(i) ? 'h2' : 'h3';
+    return '<'+tag+'>'+text+'</'+tag+'><p style="height:180px">示例段落</p>';
+  }).join('');
+  const page = await fixture(t,pane('alpha',3).replace('alpha Q0',example).replace('alpha A0',html),
+    'body {font:16px/1.7 system-ui,sans-serif}', '/c/alpha',2);
+  await page.locator('.tick').first().hover();
+  await page.locator('.preview').getByText('章节').click();
+  const panel = page.locator('.tools');
+  assert.equal((await panel.boundingBox()).width,640);
+  assert.equal(await panel.locator('.chapter').count(),7);
+  assert.equal(await panel.locator('[data-depth="1"]').count(),3);
+  if (process.env.UPDATE_SCREENSHOTS === '1') await panel.screenshot({path:'docs/chapters.png'});
+  await page.setViewportSize({width:385,height:560});
+  assert.ok((await panel.boundingBox()).width<380);
+  await panel.locator('.chapter').last().click();
+  assert.equal(await panel.isVisible(),false);
+  await page.setViewportSize({width:1360,height:800});
+  await page.locator('.tick').first().hover();
+  await page.locator('.reader-button').click();
+  await page.locator('article:popover-open').waitFor();
+  await page.locator('.reader-header').getByText('章节').click();
+  await panel.locator('.chapter').nth(3).click();
+  assert.ok(await page.locator('article:popover-open').evaluate(el=>el.scrollTop>400));
 });
 
 test('render a sample conversation without accessing a real account', async t => {
@@ -556,5 +634,10 @@ test('render a sample conversation without accessing a real account', async t =>
   await page.waitForFunction(() => document.querySelector('article:popover-open .markdown').clientWidth === 696);
   if (process.env.UPDATE_SCREENSHOTS === '1') {
     await page.screenshot({path:'docs/reader.png'});
+    await page.locator('.reader-close').click();
+    await page.setViewportSize({width:1100,height:850});
+    await openSearch(page);
+    await page.locator('.tool-tabs').getByText('设置').click();
+    await page.locator('.tools').screenshot({path:'docs/settings.png'});
   }
 });

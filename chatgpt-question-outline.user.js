@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         ChatGPT 提问导航
 // @namespace    chatgpt-question-outline
-// @version      2.7.0
-// @description  在对话左侧定位提问，悬停预览并单独打开一轮问答。
+// @version      2.8.0
+// @description  在 ChatGPT 对话中查找提问和章节，收藏、连续阅读，并可选优化页面显示和滚动。
 // @match        https://chatgpt.com/*
 // @noframes
 // @run-at       document-idle
@@ -43,7 +43,7 @@
 
   const host = document.createElement('div');
   host.id = hostId;
-  host.dataset.version = '2.7.0';
+  host.dataset.version = '2.8.0';
   host.hidden = true;
   const shadow = host.attachShadow({ mode: 'open' });
   const sheet = new CSSStyleSheet();
@@ -314,14 +314,21 @@
     .tool:enabled:hover, .hit:hover, .chapter:hover, .hit.selected { background:var(--wash); color:var(--outline-ink); }
     .tool[aria-pressed=true], .tool[aria-expanded=true] { color:var(--outline-active); background:color-mix(in srgb,var(--outline-active) 9%,transparent); }
     .tools {
-      position:fixed; margin:0 auto; inset:clamp(12px,12vh,124px) 0 auto;
-      width:min(480px, 100vw - 24px); max-height:76dvh; box-sizing:border-box;
-      padding:14px; border:1px solid var(--edge); border-radius:18px;
+      position:fixed; margin:auto; inset:0;
+      width:min(640px, 100vw - 28px); max-height:calc(100dvh - 40px); box-sizing:border-box;
+      padding:22px 26px 24px; border:1px solid var(--edge); border-radius:22px;
       background:var(--outline-paper); color:var(--outline-ink); font:inherit; pointer-events:auto;
       box-shadow:0 14px 50px #0002, 0 1px 6px #0001; overflow:auto; overscroll-behavior:contain;
     }
     .tools::backdrop { background:#0002; }
-    .tool-tabs { display:flex; align-items:center; gap:3px; flex-wrap:wrap; margin-bottom:12px; }
+    .tools { font-size:16px; }
+    .tools:popover-open { display:flex; flex-direction:column; }
+    .tool-body { overflow:auto; overscroll-behavior:contain; scrollbar-width:thin; }
+    .tools[data-page="查找"] { margin-block-start:clamp(10px,10vh,112px); max-height:88dvh; }
+    .tools[data-page="查找"] input { position:sticky; top:0; background:var(--outline-paper); }
+    .tool-tabs { display:flex; align-items:center; gap:6px; flex-wrap:wrap; border-bottom:1px solid var(--edge); padding-bottom:14px; margin-bottom:16px; }
+    .tool-tabs .tool { font-size:16px; padding:7px 14px; border-radius:10px; }
+    .tool-tabs .tool svg { width:20px; height:20px; }
     .tool-tabs .tool:last-child { margin-inline-start:auto; }
     .tools input[type=search] {
       font:inherit; color:inherit; background:var(--wash); box-sizing:border-box;
@@ -333,8 +340,20 @@
     .hit { font-size:14px; }
     .hit small { display:block; font-size:12px; color:var(--muted); margin-bottom:2px; }
     .hit mark { background:#ffda7790; color:inherit; border-radius:3px; }
-    .chapters { max-height:min(28dvh,224px); overflow:auto; margin-top:9px; overscroll-behavior:contain; }
-    .chapter { padding-block:6px; text-overflow:ellipsis; white-space:nowrap; overflow:hidden; }
+    .chapter-title { margin-inline-start:6px; font-size:19px; font-weight:650; }
+    .chapter-count { font-size:14px; color:var(--muted); margin-inline-start:6px; }
+    .chapter-question { margin:0 6px 14px; color:var(--muted); font-size:15px; line-height:1.6;
+      overflow-wrap:anywhere; display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:2; overflow:hidden; }
+    .chapters { display:grid; gap:3px; }
+    .chapter { display:flex; align-items:baseline; gap:13px; line-height:1.6; padding:12px; border-radius:11px; }
+    .chapter-index { flex:none; font-size:14px; font-variant-numeric:tabular-nums; color:var(--outline-active); }
+    .chapter[data-depth="0"] { font-weight:600; }
+    .chapter:not([data-depth="0"]) { padding-block:9px; color:var(--muted); padding-inline-start:40px; }
+    .chapter[data-depth="2"] { padding-inline-start:64px; }
+    .chapter:not([data-depth="0"]) .chapter-index { width:6px; height:6px; background:currentColor;
+      border-radius:50%; opacity:.55; transform:translateY(-3px); }
+    .chapters .chapter[aria-current] { color:var(--outline-active); background:color-mix(in srgb,var(--outline-active) 9%,transparent); }
+    .chapter:hover { background:var(--wash); color:var(--outline-ink); }
     .preview { max-height:calc(100dvh - 16px); overflow-y:auto; overscroll-behavior:contain; }
     .preview .tool { padding-inline:4px; }
     .preview-footer { column-gap:4px; }
@@ -351,12 +370,22 @@
     .preview-footer .tool { padding:4px; }
     .tick[data-star]::after { content:''; width:4px; height:4px; flex:none; border-radius:50%; margin-left:3px; background:#d29837; }
     .preview-footer .tool[aria-pressed=true] svg path { fill:#dfa53d; stroke:#b97813; }
-    .option { display:flex; align-items:center; gap:16px; justify-content:space-between; padding:11px 6px; cursor:pointer; }
+    .option { display:flex; align-items:center; gap:16px; justify-content:space-between; padding:15px 8px; cursor:pointer; }
     .option + .option { border-top:1px solid var(--edge); }
-    .option small { display:block; font-size:12px; margin-top:3px; color:var(--muted); }
-    .option select { background:var(--outline-paper); color:inherit; border:1px solid var(--edge); border-radius:7px; padding:5px; }
-    .option input { width:17px; height:17px; flex:none; accent-color:var(--outline-active); }
-    .section-title { display:block; color:var(--outline-active); font-size:12px; margin:14px 6px 0; }
+    .option small { display:block; font-size:14px; margin-top:4px; color:var(--muted); }
+    .option select { font:inherit; font-size:15px; background:var(--outline-paper); color:inherit; border:1px solid var(--edge); border-radius:9px; padding:6px 10px; }
+    .option input { width:21px; height:21px; flex:none; accent-color:var(--outline-active); }
+    .section-title { display:block; color:var(--outline-active); font-size:15px; margin:18px 8px 0; }
+    .tools .note, .tools .hit small { font-size:14px; }
+    .tools .hit, .tools .chapter { font-size:16px; }
+    @media (max-width:550px), (max-height:720px) {
+      .tools { padding:12px; border-radius:16px; font-size:15px; max-height:calc(100dvh - 20px); }
+      .tool-tabs { padding-bottom:8px; gap:2px; margin-bottom:8px; }
+      .tool-tabs .tool { font-size:14px; padding:6px; }
+      .section-title { margin:10px 6px 0; }
+      .option { padding:10px 6px; }
+      .option small { font-size:13px; }
+    }
     @media (print) { :host { display: none !important; } }
   `);
   shadow.adoptedStyleSheets = [sheet];
@@ -509,14 +538,11 @@
   let toolPage = '';
   let panelOwner = null;
   let searchTimer = 0;
-  const searchButton = icon('查找提问和回答 · Alt+Q', 'M20.5 20.5 16 16M18 10.5a7.5 7.5 0 1 1-15 0 7.5 7.5 0 1 1 15 0', () => openTools('查找'));
-  const outlineButton = button('章节', toggleChapters);
-  const chapters = part('div', 'chapters');
-  chapters.hidden = true;
-  preview.append(chapters);
+  const searchButton = icon('查找提问和回答', 'M20.5 20.5 16 16M18 10.5a7.5 7.5 0 1 1-15 0 7.5 7.5 0 1 1 15 0', () => openTools('查找'));
+  const outlineButton = button('章节', () => openChapters(previewIndex));
   previewFooter.append(outlineButton, searchButton);
   readerButton.style.order = '10';
-  outlineButton.setAttribute('aria-expanded', 'false');
+  outlineButton.setAttribute('aria-haspopup', 'dialog');
 
   function closeTools() {
     if (panel.matches(':popover-open')) panel.hidePopover();
@@ -538,15 +564,17 @@
     panelOwner = root;
     tabs.replaceChildren();
     body.replaceChildren();
-    for (const key of tools.keys()) {
+    panel.dataset.page = name;
+    if (name !== '章节') for (const key of tools.keys()) {
       if (reader.open && key !== '设置') continue;
       const tab = button(key, () => openTools(key));
       tab.setAttribute('aria-pressed', String(key === name));
       tabs.append(tab);
     }
     tabs.append(icon('关闭', 'M6 6 18 18M6 18 18 6', closeTools));
-    if (reader.open && !nativeReader) reader.append(panel);
-    else shadow.append(panel);
+    const parent = reader.open && !nativeReader ? reader : shadow;
+    if (panel.parentNode !== parent) parent.append(panel);
+    panel.scrollTop = body.scrollTop = 0;
     if (!panel.matches(':popover-open')) panel.showPopover();
     render();
     if (!panel.contains(shadow.activeElement)) tabs.querySelector('button')?.focus({preventScroll:true});
@@ -569,36 +597,50 @@
   }
 
   const headingSelector = 'h1,h2,h3,h4,h5,h6,[role="heading"]';
-  function chapterList(parent, blocks, select) {
-    parent.replaceChildren();
+  function openChapters(index) {
+    const entry = questions[index];
+    if (!entry) return;
+    const area = reader.open ? readerArea() : null;
+    const blocks = area ? [area] : answerBlocks(entry,index);
     const headings = blocks.flatMap(block => [...block.querySelectorAll(headingSelector)])
       .filter(el => !el.closest('.sr-only,pre,code,button,nav,svg,' + hiddenContent) && el.textContent.trim());
     const level = el => Number(el.getAttribute('aria-level') || el.localName[1]) || 2;
     const base = Math.min(...headings.map(level));
-    for (const el of headings) {
-      const item = button(el.textContent.trim(), () => select(el), 'chapter');
-      item.style.paddingInlineStart = 7 + Math.min(2, level(el) - base) * 14 + 'px';
-      item.title = item.textContent;
-      parent.append(item);
-    }
-    if (!headings.length) parent.append(part('p', 'note', blocks.length ?
-      '这条回答没有可识别的章节标题。' : '回答尚未载入。跳到原文或打开轻量阅读后再看章节。'));
-  }
-
-  function toggleChapters() {
-    const i = previewIndex;
-    if (!questions[i]) return;
-    chapters.hidden = !chapters.hidden;
-    outlineButton.setAttribute('aria-expanded', String(!chapters.hidden));
-    if (!chapters.hidden) chapterList(chapters, answerBlocks(questions[i], i), el => visit(i, el));
-    alignPreview();
-  }
-
-  function resetChapters() {
-    if (chapters.hidden) return;
-    chapters.hidden = true;
-    chapters.replaceChildren();
-    outlineButton.setAttribute('aria-expanded', 'false');
+    const top = area ? targetTop(area) + 30 : scrollViewportTop(scroller) + jumpOffset + 10;
+    const current = headings.findLast(el => targetTop(el) <= top);
+    openTools('章节', () => {
+      const heading = part('strong','chapter-title','第 ' + (index + 1) + ' 条提问 · 章节');
+      tabs.prepend(heading,part('span','chapter-count',headings.length + ' 节'));
+      const summary = part('p','chapter-question',entry.text);
+      summary.title = entry.text;
+      body.append(summary);
+      const list = part('div','chapters');
+      let number = 0;
+      for (const el of headings) {
+        const depth = Math.min(2, level(el) - base);
+        const item = button('', () => {
+          if (!area) return visit(indexFor(entry),el);
+          closeTools();
+          area.scrollTop += targetTop(el) - targetTop(area) - 20;
+          area.focus({preventScroll:true});
+        }, 'chapter');
+        item.append(part('span','chapter-index',depth ? '' : String(++number).padStart(2,'0')),
+          part('span','',el.textContent.trim()));
+        if (el === current) item.setAttribute('aria-current','location');
+        item.dataset.depth = String(depth);
+        list.append(item);
+      }
+      body.append(list);
+      if (current) list.querySelector('[aria-current]')?.scrollIntoView({block:'nearest'});
+      if (!headings.length) {
+        body.append(part('p','note',blocks.length ?
+          '这条回答没有可识别的章节标题。' : '这条回答尚未载入。可以在轻量阅读中载入后查看章节。'));
+        if (!area) body.append(button('打开轻量阅读', () => {
+          closeTools();
+          void openReader(indexFor(entry));
+        }));
+      }
+    });
   }
 
   function visit(i, target) {
@@ -694,34 +736,12 @@
     input.focus({preventScroll:true});
   }
 
-  document.addEventListener('keydown', event => {
-    if (event.isComposing || event.defaultPrevented || !event.altKey || event.ctrlKey || event.metaKey ||
-        event.shiftKey || !questions.length || reader.open || host.hidden) return;
-    if (event.code === 'KeyJ' && visits.length) {
-      event.preventDefault();
-      goBack();
-    } else if (event.code === 'KeyQ') {
-      event.preventDefault();
-      if (toolPage) closeTools();
-      else openTools('查找');
-    }
-  });
-
-
   // 阅读工具栏只控制当前一轮。切换时保留第一次进入前的主页面锚点。
   const previousRead = button('上一条', () => switchReader(-1));
   const nextRead = button('下一条', () => switchReader(1));
   const original = button('定位原文', goOriginal);
   const refreshRead = button('刷新正文', () => switchReader(0));
-  const readOutline = button('章节', () => openTools('章节', () => {
-    body.append(part('strong','', '本轮章节'));
-    const area = readerArea();
-    chapterList(body, [area], el => {
-      closeTools();
-      area.scrollTop += targetTop(el) - targetTop(area) - 20;
-      area.focus({preventScroll:true});
-    });
-  }));
+  const readOutline = button('章节', () => openChapters(indexFor(readerQuestion)));
   const progress = part('span','read-progress','0%');
   const meter = part('div','meter');
   readerHeader.insertBefore(progress, readerClose);
@@ -818,7 +838,7 @@
   // 历史仅属于当前对话，收藏默认在内存中。可选持久化仅写入不透明定位值。
   const prefKey = hostId + ':preferences';
   const pinKey = hostId + ':stars';
-  const defaults = { resume:true, keep:false, size:0, width:0 };
+  const defaults = { motion:true, blur:true, resume:true, keep:false, size:0, width:0 };
   const prefs = {...defaults};
   try {
     const data = JSON.parse(localStorage.getItem(prefKey) || '{}');
@@ -832,7 +852,7 @@
   const stars = new Set();
   const visits = [];
   const starButton = icon('收藏提问', 'M12 3 14.8 8.8 21 9.7 16.5 14.2 17.6 20.6 12 17.6 6.4 20.6 7.5 14.2 3 9.7 9.2 8.8Z', () => toggleStar(previewIndex));
-  const settingsButton = icon('导航设置与性能', 'M3 7h4m4 0h10M3 17h10m4 0h4M11 7a2 2 0 1 1-4 0 2 2 0 1 1 4 0M17 17a2 2 0 1 1-4 0 2 2 0 1 1 4 0', () => openTools('设置'));
+  const settingsButton = icon('导航设置', 'M3 7h4m4 0h10M3 17h10m4 0h4M11 7a2 2 0 1 1-4 0 2 2 0 1 1 4 0M17 17a2 2 0 1 1-4 0 2 2 0 1 1 4 0', () => openTools('设置'));
   previewFooter.append(starButton,settingsButton);
   readerClose.before(button('设置', () => openTools('设置')));
   tools.set('收藏', () => showList(false));
@@ -911,7 +931,7 @@
     if (visits.length > 40) visits.pop();
   }
 
-  function goBack(item = visits[0]) {
+  function goBack(item) {
     if (!item || !scroller) return;
     closeTools();
     hidePreview();
@@ -924,7 +944,7 @@
 
   function showList(history) {
     const list = history ? visits : [...stars].map(id=>({id}));
-    body.append(part('p','note',history ? '仅记录本页跳转前的位置 · Alt+J 返回上次位置' :
+    body.append(part('p','note',history ? '仅记录本页跳转前的位置，点击一条记录返回' :
       '收藏当前对话的提问 · 在预览中点击星标'));
     let count = 0;
     for (const item of list) {
@@ -972,6 +992,11 @@
   }
 
   function showSettings() {
+    if (!reader.open) {
+      body.append(part('strong','section-title','ChatGPT 页面优化'));
+      option('motion','减少等待动画','缩短问答淡入和工具栏过渡，取消对话区的平滑滚动样式');
+      option('blur','简化背景模糊','减轻滚动时顶栏和输入区的背景合成负担');
+    }
     body.append(part('strong','section-title','轻量阅读'));
     option('size','正文字号','', [0,15,16,18,20]);
     option('width','阅读宽度','', [0,640,800,960]);
@@ -983,11 +1008,39 @@
   }
 
   function applyPreferences() {
+    applyPageOptions();
     readerContent.style.maxWidth = prefs.width ? 'min(100% - 40px,' + prefs.width + 'px)' : '';
     readerContent.style.fontSize = prefs.size ? prefs.size + 'px' : readerContent.dataset.baseSize || '';
     sizeReader();
   }
 
+
+  // 只在对话页挂载独立样式表。关闭或离开会话时直接撤销，不改站点的内联样式。
+  const motionSheet = new CSSStyleSheet();
+  const blurSheet = new CSSStyleSheet();
+  const overlays = ':is(#page-header, [data-thread-composer-backdrop], #thread-bottom-container, [data-testid="composer-footer"])';
+  motionSheet.replaceSync(`
+    :is(${threadScroller}, [${conversationAttr}], main) { scroll-behavior: auto !important; }
+    :is(${turnBoundary}) :is(.animate-fade-in,.animate-in,.fade-in,[class*="animate-fadeIn"]):not(svg,svg *) {
+      animation-duration: 1ms !important; animation-delay: 0s !important;
+    }
+    :is(${turnBoundary}) :is([role="toolbar"],button) { transition-duration: 0s !important; }
+  `);
+  blurSheet.replaceSync(`
+    ${overlays}, ${overlays} [class*="backdrop-blur"], ${overlays}::before, ${overlays}::after {
+      backdrop-filter: none !important;
+    }
+  `);
+
+  function applyPageOptions() {
+    const styles = document.adoptedStyleSheets;
+    const active = Boolean(root && scroller);
+    for (const [sheet, use] of [[motionSheet,prefs.motion], [blurSheet,prefs.blur]]) {
+      const i = styles.indexOf(sheet);
+      if (active && use && i < 0) styles.push(sheet);
+      else if ((!active || !use) && i >= 0) styles.splice(i,1);
+    }
+  }
 
   // 当前 ChatGPT 时间线把完整轮次和坐标留在列表状态中，只挂载视口附近的正文。
   // 字段对不上时退回 DOM 索引，不改页面自己的状态。
@@ -1418,7 +1471,10 @@
           if (aligned) return live;
           aligned = true;
         }
-        await new Promise(resolve => window.setTimeout(resolve, 125));
+        // 已渲染的目标用连续帧确认，虚拟列表仍等待挂载和高度修正。
+        if (live && attempt < 3 && wanted <= limit + 2 && !document.hidden) {
+          await new Promise(requestAnimationFrame);
+        } else await new Promise(resolve => window.setTimeout(resolve, 125));
       }
       return request === operation ? findMountedQuestion(question) : null;
     } finally {
@@ -1526,6 +1582,7 @@
     if (!nativeReader) return;
     readerResize.disconnect();
     nativeReader.turn.removeEventListener('scroll', scheduleProgress);
+    nativeReader.turn.removeEventListener('keydown', readerEscape);
     const { turn, spacer, oldTabIndex, top, container } = nativeReader;
     nativeReader = null;
     if (turn.matches(':popover-open')) turn.hidePopover();
@@ -1620,6 +1677,7 @@
       turn.setAttribute('popover', 'manual');
       turn.tabIndex = -1;
       turn.showPopover();
+      turn.addEventListener('keydown', readerEscape);
       // 360 的非浮动滚动条会占用正文宽度。按两侧实际占位补偿，防止改变换行和表格列宽。
       for (const el of [source, readerHeader, turn]) readerResize.observe(el);
       sizeReader();
@@ -1969,6 +2027,7 @@
     scroller?.removeEventListener('wheel', cancelJump);
     scrollSource?.removeEventListener('scroll', scheduleScroll);
     scroller = element;
+    applyPageOptions();
     scrollSource = element === document.scrollingElement ? window : element;
     element?.addEventListener('wheel', cancelJump, { passive: true });
     scrollSource?.addEventListener('scroll', scheduleScroll, { passive: true });
@@ -1984,7 +2043,6 @@
   }
 
   function hidePreview() {
-    resetChapters();
     window.clearTimeout(hideTimer);
     hideTimer = 0;
     previewIndex = -1;
@@ -2006,7 +2064,6 @@
     hideTimer = 0;
     const index = Number(tick.dataset.index);
     if (!questions[index] || previewIndex === index || reader.open || toolPage) return;
-    resetChapters();
     excerpt.textContent = questions[index].text;
     previewIndex = index;
     const starred = stars.has(getId(questions[index]));
@@ -2085,7 +2142,7 @@
       return [...record.addedNodes, ...record.removedNodes].some(node =>
         node.nodeType === Node.ELEMENT_NODE && (node.matches(marker) || node.querySelector(marker)));
     });
-    if (relevant) indexTimer = window.setTimeout(refreshIndex, 180);
+    if (relevant) indexTimer = window.setTimeout(refreshIndex, questions.length ? 180 : 0);
   });
 
   function isDisplayed(element) {
@@ -2108,6 +2165,31 @@
     return { root: fallback ?? null, transcript: null };
   }
 
+  // 首次进入和站内切换时，正文经常异步挂载。短暂监听容器，识别后立即停止。
+  const mountSelector = `[${conversationAttr}],${threadScroller},${mainSelector}`;
+  let mountFrame = 0;
+  let mountTimeout = 0;
+  const mounting = new MutationObserver(records => {
+    if (mountFrame || document.hidden) return;
+    for (const record of records) {
+      if (record.type !== 'attributes' && ![...record.addedNodes].some(el =>
+        el.nodeType === 1 && (el.matches(mountSelector) || el.querySelector(mountSelector)))) continue;
+      mountFrame = requestAnimationFrame(() => {
+        mountFrame = 0;
+        syncThread();
+      });
+      break;
+    }
+  });
+
+  function watchMount(pending) {
+    mounting.disconnect();
+    clearTimeout(mountTimeout);
+    if (!pending) return;
+    mounting.observe(document.body,{childList:true, subtree:true, attributes:true, attributeFilter:[conversationAttr]});
+    mountTimeout = setTimeout(() => mounting.disconnect(), 15000);
+  }
+
   function syncThread() {
     const pathname = location.pathname;
     if (nativeReader && (!nativeReader.turn.isConnected || !nativeReader.turn.matches(':popover-open'))) {
@@ -2121,10 +2203,10 @@
       conversation ? selectThread(conversation) : { root: null, transcript: null };
     if (path === pathname && root === nextRoot && transcript === nextTranscript) {
       if (root) {
-        if (!sidebars.length || sidebars.some(element => !element.isConnected) || mainPane !== root.closest(mainSelector)) {
+        if (sidebars.some(element => !element.isConnected) || mainPane !== root.closest(mainSelector)) {
           layoutDirty = true;
         }
-        scheduleRail();
+        if (layoutDirty || host.hidden) scheduleRail();
       }
       return;
     }
@@ -2148,6 +2230,7 @@
     bindScroller(null);
     root = nextRoot;
     transcript = nextTranscript;
+    watchMount(conversation && !transcript);
     observer.disconnect();
     hidePreview();
     if (root) observer.observe(root, {
@@ -2210,30 +2293,49 @@
   });
   previewQuestion.addEventListener('click', () => jumpToQuestion(previewIndex));
   readerButton.addEventListener('click', () => openReader(previewIndex));
-  readerClose.addEventListener('click', () => reader.close());
+  function finishReading() {
+    rememberReading();
+    reader.close();
+    endReader();
+  }
+  readerClose.addEventListener('click', finishReading);
   reader.addEventListener('close', endReader);
-  reader.addEventListener('cancel', () => rememberReading());
+  reader.addEventListener('cancel', event => {
+    event.preventDefault();
+    finishReading();
+  });
   readerView.addEventListener('scroll', () => {
     if (prefs.resume && reader.open && readingReady && !nativeReader) savedReading.set(getId(readerQuestion), readerView.scrollTop);
   }, {passive:true});
-  document.addEventListener('keydown', event => {
+  function readerEscape(event) {
     if (nativeReader && !toolPage && event.key === 'Escape' && !event.defaultPrevented) {
       event.preventDefault();
-      reader.close();
+      finishReading();
     }
-  });
+  }
+  reader.addEventListener('keydown', readerEscape);
   window.addEventListener('resize', scheduleGeometry, { passive: true });
   window.addEventListener('resize', scheduleRail, { passive: true });
   window.addEventListener('resize', alignPreview, { passive: true });
   window.visualViewport?.addEventListener('resize', scheduleRail, { passive: true });
   window.visualViewport?.addEventListener('scroll', scheduleRail, { passive: true });
-  document.addEventListener('transitionend', scheduleRail, true);
-  document.addEventListener('transitioncancel', scheduleRail, true);
-  document.addEventListener('animationend', scheduleRail, true);
+  function layoutFinished({target}) {
+    if (root && (target.contains(root) || sidebars.some(el => el === target || target.contains(el)))) scheduleRail();
+  }
+  for (const type of ['transitionend','transitioncancel','animationend']) {
+    document.addEventListener(type, layoutFinished, true);
+  }
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) {
+      layoutDirty = true;
+      syncThread();
+      scheduleGeometry();
+    }
+  });
   window.addEventListener('popstate', syncThread);
   window.navigation?.addEventListener('currententrychange', syncThread);
   // ChatGPT 有时在路由切换后才挂载对话正文。
-  window.setInterval(syncThread, 900);
+  window.setInterval(() => { if (!document.hidden) syncThread(); }, 900);
   syncThread();
 
   function createMarkdownLexer() {
