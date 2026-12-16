@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ChatGPT 提问导航
 // @namespace    chatgpt-question-outline
-// @version      2.4.0
+// @version      2.4.1
 // @description  在对话左侧定位提问，悬停预览并单独打开一轮问答。
 // @match        https://chatgpt.com/*
 // @noframes
@@ -43,7 +43,7 @@
 
   const host = document.createElement('div');
   host.id = hostId;
-  host.dataset.version = '2.4.0';
+  host.dataset.version = '2.4.1';
   host.hidden = true;
   const shadow = host.attachShadow({ mode: 'open' });
   const sheet = new CSSStyleSheet();
@@ -390,6 +390,7 @@
   let readerQuestion = null;
   let readerReturn = null;
   let nativeReader = null;
+  let restoringFocus = false;
 
   const readableTags = new Set([
     'a', 'abbr', 'b', 'blockquote', 'br', 'caption', 'code', 'dd', 'del', 'details', 'div', 'dl',
@@ -441,7 +442,9 @@
   }
 
   function collectQuestions(found) {
-    nativeIndex = readNativeIndex() ?? nativeIndex;
+    // 页面切分支或挂载新轮次时，上一份虚拟列表可能暂时落后于可见提问。
+    const fresh = readNativeIndex();
+    nativeIndex = fresh && found.every(item => fresh.layout.turnIndexByKey.has(item.key)) ? fresh : null;
     if (nativeIndex) {
       const mounted = new Map(found.map(question => [question.key, question]));
       return nativeIndex.rows.flatMap(row => {
@@ -944,6 +947,7 @@
 
   function closeNativeReader() {
     if (!nativeReader) return;
+    readerResize.disconnect();
     const { turn, spacer, oldTabIndex, top, container } = nativeReader;
     nativeReader = null;
     if (turn.matches(':popover-open')) turn.hidePopover();
@@ -957,14 +961,32 @@
     if (container?.isConnected && scroller === container && !readerReturn) container.scrollTop = top;
   }
 
+  // 维持原文可用宽度，窗口缩放时从同级占位或父容器重新读尺寸。
+  const readerResize = new ResizeObserver(sizeReader);
+  function sizeReader() {
+    if (!nativeReader) return;
+    const { turn, source, width, initial, limit } = nativeReader;
+    const css = nativeSheet.cssRules[0].style;
+    const available = source.clientWidth || initial;
+    const measured = Math.min(limit, Math.max(1, width + available - initial));
+    const gutter = turn.offsetWidth - turn.clientWidth;
+    const header = Math.ceil(readerHeader.getBoundingClientRect().height);
+    css.setProperty('--outline-header', header + 'px');
+    css.setProperty('--outline-width', measured + 'px');
+    css.setProperty('--outline-gutter', gutter + 'px');
+  }
+
   function showNativeReader(turn) {
     const bounds = turn.getBoundingClientRect();
     const style = getComputedStyle(turn);
     const width = turn.clientWidth;
-    const header = Math.ceil(readerHeader.getBoundingClientRect().height);
+    const source = turn.parentElement.clientWidth ? turn.parentElement : scroller;
+    const extra = style.boxSizing === 'border-box' ? 0 : parseFloat(style.paddingLeft) + parseFloat(style.paddingRight);
+    const limit = style.maxWidth.endsWith('px') ? parseFloat(style.maxWidth) + extra : Infinity;
     const spacer = /^(absolute|fixed)$/.test(style.position) ? null : document.createElement('div');
     nativeReader = {
       turn, spacer, oldTabIndex: turn.getAttribute('tabindex'), top: scroller.scrollTop, container: scroller,
+      source, width, initial: source.clientWidth, limit,
     };
     if (spacer) {
       spacer.setAttribute('aria-hidden', 'true');
@@ -976,7 +998,7 @@
       nativeSheet.replaceSync(`
         [${readingAttr}]:popover-open {
           position: fixed !important;
-          inset: ${header}px 0 0 !important;
+          inset: var(--outline-header, 54px) 0 0 !important;
           width: 100% !important;
           max-width: none !important;
           min-width: 0 !important;
@@ -984,7 +1006,7 @@
           min-height: 0 !important;
           max-height: none !important;
           margin: 0 auto !important;
-          --outline-space: max(0px, (100% - ${width}px - var(--outline-gutter, 0px)) / 2);
+          --outline-space: max(0px, (100% - var(--outline-width, ${width}px) - var(--outline-gutter, 0px)) / 2);
           padding: calc(${style.paddingTop} + 24px) calc(${style.paddingRight} + var(--outline-space))
                    64px calc(${style.paddingLeft} + var(--outline-space)) !important;
           box-sizing: border-box !important;
@@ -1012,8 +1034,8 @@
       turn.tabIndex = -1;
       turn.showPopover();
       // 360 的非浮动滚动条会占用正文宽度。按两侧实际占位补偿，防止改变换行和表格列宽。
-      const gutter = turn.offsetWidth - turn.clientWidth;
-      nativeSheet.cssRules[0].style.setProperty('--outline-gutter', gutter + 'px');
+      for (const el of [source, readerHeader, turn]) readerResize.observe(el);
+      sizeReader();
       turn.scrollTop = 0;
       turn.focus({ preventScroll: true });
       return true;
@@ -1086,7 +1108,10 @@
     readerContent.replaceChildren();
     const tick = ticks[indexFor(readerQuestion)];
     readerQuestion = null;
-    if (tick) tick.focus({ preventScroll: true });
+    restoringFocus = true;
+    tick?.focus({ preventScroll: true });
+    restoringFocus = false;
+    hidePreview();
   }
 
   function summarize(value) {
@@ -1121,13 +1146,14 @@
       );
       if (entries.has(message) || message.closest(hiddenContent)) continue;
       const content = message.querySelector('[data-message-content],.whitespace-pre-wrap') ?? message;
-      const text = summarize(content.textContent);
+      const raw = content.textContent.trim();
+      const text = summarize(raw);
       if (!text && !turn.querySelector('img,[data-testid*="attachment"],a[download]')) continue;
       const boundary = outerRole?.contains(message) ? outerRole : message;
       const row = message.closest(virtualTurn);
       const key = row?.dataset.turnKey ?? boundary.getAttribute('data-message-id') ??
         turn.getAttribute('data-turn-id') ?? turn.getAttribute('data-testid');
-      entries.set(message, { key, target: message, boundary, turn: row, text: text || '图片或附件' });
+      entries.set(message, { key, target: message, boundary, turn: row, raw, text: text || '图片或附件' });
     }
     return [...entries.values()];
   }
@@ -1408,20 +1434,26 @@
     const changed = found.length !== questions.length || found.some((question, index) =>
       question.key !== questions[index].key || question.text !== questions[index].text);
     if (!questions.length && found.length) layoutDirty = true;
+    const previous = questions;
     questions = found;
     if (!questions.length) host.hidden = true;
     if (changed) {
-      hidePreview();
+      if (previewIndex >= 0 && (previous[previewIndex]?.key !== found[previewIndex]?.key ||
+          previous[previewIndex]?.text !== found[previewIndex]?.text)) hidePreview();
+      const reusable = new Map(previous.map((q, i) => [q.key || q.target, ticks[i]]));
+      ticks[activeIndex]?.removeAttribute('aria-current');
       activeIndex = -1;
       ticks = questions.map((question, index) => {
-        const tick = document.createElement('button');
+        const tick = reusable.get(question.key || question.target) ?? document.createElement('button');
+        if (tick === rail.children[index] && tick === ticks[index] && previous[index]?.text === question.text) return tick;
         tick.type = 'button';
         tick.className = 'tick';
         tick.dataset.index = String(index);
         tick.setAttribute('aria-label', `第 ${index + 1} 条提问 · ${question.text}`);
+        if (rail.children[index] !== tick) rail.insertBefore(tick, rail.children[index] ?? null);
         return tick;
       });
-      rail.replaceChildren(...ticks);
+      while (rail.children.length > ticks.length) rail.lastElementChild.remove();
     }
     const anchor = questions.find(question => question.target)?.target;
     const nextScroller = root ? findScroller(anchor?.closest(turnBoundary) ?? anchor ?? root) : null;
@@ -1531,7 +1563,9 @@
     hideTimer = 0;
   });
   rail.addEventListener('scroll', hidePreview, { passive: true });
-  rail.addEventListener('focusin', event => showPreview(event.target));
+  rail.addEventListener('focusin', event => {
+    if (!restoringFocus) showPreview(event.target);
+  });
   controls.addEventListener('focusout', event => {
     if (!controls.contains(event.relatedTarget) && !controls.matches(':hover')) hidePreview();
   });

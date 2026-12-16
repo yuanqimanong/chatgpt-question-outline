@@ -1,6 +1,6 @@
 {
   "name": "chatgpt-question-outline",
-  "version": "2.4.0",
+  "version": "2.4.1",
   "private": true,
   "description": "ChatGPT 提问导航的浏览器回归测试",
   "scripts": {

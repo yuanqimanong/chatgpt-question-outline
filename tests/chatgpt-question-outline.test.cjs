@@ -417,6 +417,39 @@ test('keyboard opens a preview and reader without losing the current question on
   await page.locator('.tick:focus').waitFor();
 });
 
+test('no reopened preview after close and a small reader can grow to original width', async t => {
+  const page = await fixture(t, pane('alpha', 2),
+    'main{margin:0;width:100%} article{max-width:768px;margin:auto;min-height:1480px}');
+  await page.setViewportSize({width:640, height:690});
+  await page.locator('.tick').first().hover();
+  await page.locator('.reader-button').click();
+  await page.locator('article:popover-open').waitFor();
+  await page.setViewportSize({width:1360,height:800});
+  await page.waitForFunction(() => document.querySelector('article:popover-open > div').clientWidth === 768);
+  await page.locator('.reader-close').click();
+  await page.locator('.tick:focus').waitFor();
+  assert.equal(await page.locator('.preview').isVisible(), false);
+});
+
+test('stale native index cannot hide a new prompt or replace focused ticks', async t => {
+  const page = await fixture(t, pane('alpha',2).replaceAll('data-turn-id','data-turn-key'));
+  await page.evaluate(() => {
+    document.querySelector('article').__reactFiber$stub = {memoizedState:{
+      memoizedState:[0,1].map(i=>({rowKey:'alpha-'+i,turn:{items:[{type:'user-message',message:'alpha Q'+i}]}})),
+      next:{memoizedState:{turnIndexByKey:new Map([['alpha-0',0],['alpha-1',1]]),topOffsetsPx:[0,320],heightsPx:[320,320]}}
+    }};
+    document.querySelector('article div').setAttribute('data-turn','user');
+  });
+  await page.waitForTimeout(250);
+  const first = await page.locator('.tick').first().elementHandle();
+  await first.focus();
+  await page.locator('main section').evaluate((el, html) => el.insertAdjacentHTML('beforeend',html),
+    turns('extra',1).replace('data-turn-id','data-turn-key'));
+  await page.locator('.tick').nth(2).waitFor();
+  assert.ok(await first.evaluate(el=>el.isConnected && el.matches(':focus')));
+  assert.equal(await page.locator('.excerpt').textContent(),'alpha Q0');
+});
+
 test('render a sample conversation without accessing a real account', async t => {
   const html = pane('alpha', 8).replace('alpha Q2', example).replace('alpha A2', `
     <div class="markdown"><p>先让孩子遇见一个小谜题，再让他们亲手找到答案。</p>
