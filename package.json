@@ -1,0 +1,15 @@
+{
+  "name": "chatgpt-question-outline",
+  "version": "2.4.0",
+  "private": true,
+  "description": "ChatGPT 提问导航的浏览器回归测试",
+  "scripts": {
+    "test": "node --check chatgpt-question-outline.user.js && node --test tests/chatgpt-question-outline.test.cjs"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "devDependencies": {
+    "playwright": "1.62.1"
+  }
+}
