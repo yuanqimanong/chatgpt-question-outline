@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ChatGPT 提问导航
 // @namespace    chatgpt-question-outline
-// @version      2.5.0
+// @version      2.6.0
 // @description  在对话左侧定位提问，悬停预览并单独打开一轮问答。
 // @match        https://chatgpt.com/*
 // @noframes
@@ -43,7 +43,7 @@
 
   const host = document.createElement('div');
   host.id = hostId;
-  host.dataset.version = '2.5.0';
+  host.dataset.version = '2.6.0';
   host.hidden = true;
   const shadow = host.attachShadow({ mode: 'open' });
   const sheet = new CSSStyleSheet();
@@ -338,6 +338,16 @@
     .preview { max-height:calc(100dvh - 16px); overflow-y:auto; overscroll-behavior:contain; }
     .preview .tool { padding-inline:4px; }
     .preview-footer { column-gap:4px; }
+    .reader-header { gap:8px; padding-block:9px; flex-wrap:wrap; justify-content:flex-start; }
+    .reader-header strong { margin-inline-end:auto; }
+    .reader-header .tool { padding:5px 8px; }
+    .read-progress { font:12px/1.5 system-ui; color:var(--muted); font-variant-numeric:tabular-nums; min-width:34px; }
+    .meter { position:relative; height:2px; margin-top:-2px; background:var(--outline-active); transform-origin:left; }
+    @media (max-width:820px) {
+      .reader-header { gap:3px; padding:7px 10px; }
+      .reader-header strong { font-size:13px; }
+      .reader-header .tool, .reader-close { font-size:12px; padding:4px 5px; }
+    }
     @media (print) { :host { display: none !important; } }
   `);
   shadow.adoptedStyleSheets = [sheet];
@@ -683,6 +693,108 @@
       else openTools('查找');
     }
   });
+
+
+  // 阅读工具栏只控制当前一轮。切换时保留第一次进入前的主页面锚点。
+  const previousRead = button('上一条', () => switchReader(-1));
+  const nextRead = button('下一条', () => switchReader(1));
+  const original = button('定位原文', goOriginal);
+  const refreshRead = button('刷新正文', () => switchReader(0));
+  const readOutline = button('章节', () => openTools('章节', () => {
+    body.append(part('strong','', '本轮章节'));
+    const area = readerArea();
+    chapterList(body, [area], el => {
+      closeTools();
+      area.scrollTop += targetTop(el) - targetTop(area) - 20;
+      area.focus({preventScroll:true});
+    });
+  }));
+  const progress = part('span','read-progress','0%');
+  const meter = part('div','meter');
+  readerHeader.insertBefore(progress, readerClose);
+  readerClose.before(previousRead, nextRead, readOutline, refreshRead, original);
+  readerHeader.after(meter);
+  readerView.addEventListener('scroll', scheduleProgress, {passive:true});
+  const savedReading = new Map();
+  let progressFrame = 0;
+  let readingReady = false;
+
+  function readerArea() {
+    return nativeReader?.turn ?? readerView;
+  }
+
+  function scheduleProgress() {
+    if (!progressFrame) progressFrame = requestAnimationFrame(() => {
+      progressFrame = 0;
+      if (!reader.open) return;
+      const area = readerArea();
+      const max = area.scrollHeight - area.clientHeight;
+      const value = !readingReady ? 0 : max > 0 ? Math.min(100, Math.max(0, Math.round(area.scrollTop * 100 / max))) : 100;
+      progress.textContent = value + '%';
+      meter.style.transform = 'scaleX(' + value / 100 + ')';
+    });
+  }
+
+  function readerBar(index) {
+    previousRead.disabled = index <= 0;
+    nextRead.disabled = index < 0 || index >= questions.length - 1;
+    original.disabled = readOutline.disabled = !readingReady;
+    refreshRead.hidden = Boolean(nativeReader);
+    readerTitle.textContent = '轻量阅读 · 第 ' + (index + 1) + ' 条提问';
+    scheduleProgress();
+  }
+
+  function rememberReading() {
+    if (!readerQuestion || !readingReady) return;
+    const area = readerArea();
+    savedReading.set(readerQuestion.key || readerQuestion.target, area.scrollTop);
+    readingReady = false;
+  }
+
+  function readyReader(index) {
+    readingReady = true;
+    const area = readerArea();
+    area.scrollTop = savedReading.get(readerQuestion.key || readerQuestion.target) || 0;
+    if (nativeReader) area.addEventListener('scroll', scheduleProgress, {passive:true});
+    readerBar(index);
+  }
+
+  function switchReader(step) {
+    const index = indexFor(readerQuestion) + step;
+    if (!reader.open || !questions[index]) return;
+    rememberReading();
+    const previous = readerArea().scrollTop;
+    closeTools();
+    closeNativeReader();
+    reader.close();
+    void openReader(index, true, step ? null : previous);
+  }
+
+  function goOriginal() {
+    if (!readingReady || !scroller) return;
+    const index = indexFor(readerQuestion);
+    if (index < 0) return;
+    const area = readerArea();
+    const line = targetTop(area) + 25;
+    const blocks = [...area.querySelectorAll('p,h1,h2,h3,h4,h5,h6,li,tr,pre,[data-client-defined-widget]')];
+    const anchor = blocks.find(el => el.getBoundingClientRect().bottom > line && el.clientHeight);
+    const offset = anchor ? Math.min(0, targetTop(anchor) - line) : 0;
+    const live = nativeReader && anchor ? anchor : null;
+    const content = anchor?.textContent.trim();
+    const entry = questions[index];
+    readerReturn = null;
+    reader.close();
+    endReader();
+    const request = ++operation;
+    void (async () => {
+      if (!findMountedQuestion(entry)) await locateQuestion(entry, request);
+      if (request !== operation || !scroller) return;
+      const target = live?.isConnected ? live : content && answerBlocks(entry,index).flatMap(node =>
+        [...node.querySelectorAll('p,h1,h2,h3,h4,h5,h6,li,tr,pre')]).find(el => el.textContent.trim() === content);
+      if (!target) return jumpToQuestion(index);
+      scroller.scrollTo({top:scroller.scrollTop + targetTop(target) - scrollViewportTop(scroller) - jumpOffset - offset, behavior:'instant'});
+    })();
+  }
 
 
   // 当前 ChatGPT 时间线把完整轮次和坐标留在列表状态中，只挂载视口附近的正文。
@@ -1221,6 +1333,7 @@
   function closeNativeReader() {
     if (!nativeReader) return;
     readerResize.disconnect();
+    nativeReader.turn.removeEventListener('scroll', scheduleProgress);
     const { turn, spacer, oldTabIndex, top, container } = nativeReader;
     nativeReader = null;
     if (turn.matches(':popover-open')) turn.hidePopover();
@@ -1247,6 +1360,7 @@
     css.setProperty('--outline-header', header + 'px');
     css.setProperty('--outline-width', measured + 'px');
     css.setProperty('--outline-gutter', gutter + 'px');
+    scheduleProgress();
   }
 
   function showNativeReader(turn) {
@@ -1319,13 +1433,15 @@
     }
   }
 
-  async function openReader(index) {
+  async function openReader(index, switching = false, scroll = null) {
     const entry = questions[index];
     if (!entry || !root?.isConnected || reader.open) return;
     const request = ++operation;
     const live = findMountedQuestion(entry);
-    readerReturn = !live && scroller ? rememberReaderScroll() : null;
-    readerTitle.textContent = `轻量阅读 · 第 ${index + 1} 条提问`;
+    if (!switching) readerReturn = null;
+    if (!live && scroller && !readerReturn) readerReturn = rememberReaderScroll();
+    readingReady = false;
+    readerBar(index);
     readerQuestion = entry;
     hidePreview();
     readerStatus('正在加载这一轮…');
@@ -1338,13 +1454,16 @@
     if (request !== operation || !reader.open) return;
     if (!prepared) {
       readerStatus('这一轮的正文还没能加载。可以从目录跳到原文后再打开。');
-      await restoreReaderScroll(request);
       return;
     }
     const { question, range, codeSources } = prepared;
     const currentIndex = indexFor(entry);
-    if (currentIndex >= 0) readerTitle.textContent = `轻量阅读 · 第 ${currentIndex + 1} 条提问`;
-    if (prepared.native && showNativeReader(prepared.native)) return;
+    if (currentIndex < 0) return reader.close();
+    if (prepared.native && showNativeReader(prepared.native)) {
+      readyReader(currentIndex);
+      if (scroll != null) readerArea().scrollTop = scroll;
+      return;
+    }
     const promptRange = document.createRange();
     promptRange.selectNodeContents(question.target);
     const prompt = document.createElement('div');
@@ -1369,12 +1488,14 @@
       answer.append(status);
     }
     readerContent.replaceChildren(prompt, answer);
-    readerView.scrollTop = 0;
-    await restoreReaderScroll(request);
+    readyReader(currentIndex);
+    if (scroll != null) readerView.scrollTop = scroll;
   }
 
   function endReader() {
     if (!readerQuestion || reader.open) return;
+    rememberReading();
+    closeTools();
     closeNativeReader();
     const request = ++operation;
     void restoreReaderScroll(request);
@@ -1711,6 +1832,7 @@
     if (!questions.length && found.length) layoutDirty = true;
     const previous = questions;
     questions = found;
+    if (reader.open && readerQuestion) readerBar(indexFor(readerQuestion));
     if (!questions.length) host.hidden = true;
     if (changed) {
       if (previewIndex >= 0 && (previous[previewIndex]?.key !== found[previewIndex]?.key ||
@@ -1805,7 +1927,10 @@
     if (reader.open) reader.close();
     endReader();
     operation++;
-    if (path !== pathname) knownQuestions.clear();
+    if (path !== pathname) {
+      knownQuestions.clear();
+      savedReading.clear();
+    }
     nativeIndex = null;
     path = pathname;
     bindScroller(null);

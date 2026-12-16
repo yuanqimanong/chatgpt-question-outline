@@ -474,6 +474,27 @@ test('chapters, full prompt and answer search use actual loaded text and jump to
   assert.equal(await page.locator('.tools').isVisible(),false);
 });
 
+test('reader moves between rounds, resumes progress and locates the same paragraph in the original', async t => {
+  const a = Array.from({length:10}, (_, i) => '<p style="height:190px">Paragraph '+i+'</p>').join('');
+  const page = await fixture(t, pane('alpha',4).replace('alpha A0',a));
+  const top = page.locator('.reader-header');
+  await page.locator('.tick').first().hover();
+  await page.locator('.reader-button').click();
+  const turn = page.locator('article:popover-open');
+  await turn.waitFor();
+  await turn.evaluate(el => {el.scrollTop=900;});
+  await page.waitForFunction(() => document.querySelector('#chatgpt-question-outline').shadowRoot.querySelector('.read-progress').textContent !== '0%');
+  await top.getByText('下一条').click();
+  await page.locator('article[data-turn-id="alpha-1"]:popover-open').waitFor();
+  await top.getByText('上一条').click();
+  await page.locator('article[data-turn-id="alpha-0"]:popover-open').waitFor();
+  assert.equal(await turn.evaluate(el=>el.scrollTop),900);
+  await top.getByText('定位原文').click();
+  await turn.waitFor({state:'detached'});
+  const y = (await page.locator('main p').nth(4).boundingBox()).y;
+  assert.ok(y < 100 && y > -110, String(y));
+});
+
 test('render a sample conversation without accessing a real account', async t => {
   const html = pane('alpha', 8).replace('alpha Q2', example).replace('alpha A2', `
     <div class="markdown"><p>先让孩子遇见一个小谜题，再让他们亲手找到答案。</p>
