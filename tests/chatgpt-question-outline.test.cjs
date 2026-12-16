@@ -450,6 +450,30 @@ test('stale native index cannot hide a new prompt or replace focused ticks', asy
   assert.equal(await page.locator('.excerpt').textContent(),'alpha Q0');
 });
 
+test('chapters, full prompt and answer search use actual loaded text and jump to the correct row', async t => {
+  const page = await fixture(t, pane('alpha').replace('alpha Q4','x'.repeat(220)+' rareword')
+    .replace('alpha A4','<h2>Introduction</h2><h3>Details</h3><p>Unusual answer</p>'));
+  await page.locator('.tick').nth(4).hover();
+  await page.locator('.preview .tool').first().click();
+  assert.equal(await page.locator('.chapter').count(),2);
+  await page.locator('.chapter').last().click();
+  assert.equal(Math.round((await page.locator('h3').boundingBox()).y),82);
+  await page.keyboard.press('Alt+q');
+  const field = page.locator('.tools input[type=search]');
+  await field.fill('rareword');
+  await page.locator('.hit mark').waitFor();
+  assert.equal(await page.locator('.hit').count(),1);
+  await field.fill('unusual');
+  await page.locator('.hit mark').filter({hasText:'Unusual'}).waitFor();
+  await field.press('Enter');
+  assert.equal(Math.round((await page.locator('main p').boundingBox()).y),82);
+  await page.keyboard.press('Alt+q');
+  await field.fill('#3');
+  await field.press('Enter');
+  await page.locator('.tick[aria-current][data-index="2"]').waitFor();
+  assert.equal(await page.locator('.tools').isVisible(),false);
+});
+
 test('render a sample conversation without accessing a real account', async t => {
   const html = pane('alpha', 8).replace('alpha Q2', example).replace('alpha A2', `
     <div class="markdown"><p>先让孩子遇见一个小谜题，再让他们亲手找到答案。</p>
