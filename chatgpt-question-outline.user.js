@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ChatGPT 提问导航
 // @namespace    chatgpt-question-outline
-// @version      2.8.0
+// @version      3.0.0
 // @description  在 ChatGPT 对话中查找提问和章节，收藏、连续阅读，并可选优化页面显示和滚动。
 // @match        https://chatgpt.com/*
 // @noframes
@@ -43,7 +43,7 @@
 
   const host = document.createElement('div');
   host.id = hostId;
-  host.dataset.version = '2.8.0';
+  host.dataset.version = '3.0.0';
   host.hidden = true;
   const shadow = host.attachShadow({ mode: 'open' });
   const sheet = new CSSStyleSheet();
@@ -340,17 +340,22 @@
     .hit { font-size:14px; }
     .hit small { display:block; font-size:12px; color:var(--muted); margin-bottom:2px; }
     .hit mark { background:#ffda7790; color:inherit; border-radius:3px; }
+    .tools[data-page="章节"] { max-height:min(640px, 68dvh); overflow:hidden; }
+    .tools[data-page="章节"] .tool-tabs { flex:none; }
+    .tools[data-page="章节"] .tool-body { display:flex; flex-direction:column; min-height:0; overflow:hidden; }
     .chapter-title { margin-inline-start:6px; font-size:19px; font-weight:650; }
     .chapter-count { font-size:14px; color:var(--muted); margin-inline-start:6px; }
-    .chapter-question { margin:0 6px 14px; color:var(--muted); font-size:15px; line-height:1.6;
+    .chapter-question { flex:none; margin:0 6px 12px; color:var(--muted); font-size:15px; line-height:1.6;
       overflow-wrap:anywhere; display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:2; overflow:hidden; }
-    .chapters { display:grid; gap:3px; }
-    .chapter { display:flex; align-items:baseline; gap:13px; line-height:1.6; padding:12px; border-radius:11px; }
-    .chapter-index { flex:none; font-size:14px; font-variant-numeric:tabular-nums; color:var(--outline-active); }
+    .chapters { display:grid; grid-auto-rows:max-content; gap:2px; min-height:0; overflow:auto;
+      overscroll-behavior:contain; scrollbar-width:thin; scrollbar-color:var(--edge) transparent; }
+    .chapters:empty { display:none; }
+    .chapter { display:flex; align-items:baseline; gap:12px; line-height:1.55; padding:10px 12px; border-radius:11px; }
+    .chapter-index { flex:none; min-width:2ch; text-align:center; font-size:14px; font-variant-numeric:tabular-nums; color:var(--outline-active); }
     .chapter[data-depth="0"] { font-weight:600; }
-    .chapter:not([data-depth="0"]) { padding-block:9px; color:var(--muted); padding-inline-start:40px; }
+    .chapter:not([data-depth="0"]) { padding-block:7px; color:var(--muted); padding-inline-start:40px; }
     .chapter[data-depth="2"] { padding-inline-start:64px; }
-    .chapter:not([data-depth="0"]) .chapter-index { width:6px; height:6px; background:currentColor;
+    .chapter:not([data-depth="0"]) .chapter-index { width:6px; min-width:0; height:6px; background:currentColor;
       border-radius:50%; opacity:.55; transform:translateY(-3px); }
     .chapters .chapter[aria-current] { color:var(--outline-active); background:color-mix(in srgb,var(--outline-active) 9%,transparent); }
     .chapter:hover { background:var(--wash); color:var(--outline-ink); }
@@ -361,7 +366,7 @@
     .reader-header strong { margin-inline-end:auto; }
     .reader-header .tool { padding:5px 8px; }
     .read-progress { font:12px/1.5 system-ui; color:var(--muted); font-variant-numeric:tabular-nums; min-width:34px; }
-    .meter { position:relative; height:2px; margin-top:-2px; background:var(--outline-active); transform-origin:left; }
+    .meter { position:relative; height:2px; margin-top:-2px; background:var(--outline-active); transform:scaleX(0); transform-origin:left; }
     @media (max-width:820px) {
       .reader-header { gap:3px; padding:7px 10px; }
       .reader-header strong { font-size:13px; }
@@ -380,11 +385,17 @@
     .tools .hit, .tools .chapter { font-size:16px; }
     @media (max-width:550px), (max-height:720px) {
       .tools { padding:12px; border-radius:16px; font-size:15px; max-height:calc(100dvh - 20px); }
+      .tools[data-page="章节"] { max-height:min(580px, 80dvh); }
+      .chapter-question { -webkit-line-clamp:1; margin-bottom:8px; }
       .tool-tabs { padding-bottom:8px; gap:2px; margin-bottom:8px; }
       .tool-tabs .tool { font-size:14px; padding:6px; }
       .section-title { margin:10px 6px 0; }
       .option { padding:10px 6px; }
       .option small { font-size:13px; }
+    }
+    @media (max-height:360px) {
+      .tools[data-page="章节"] { max-height:calc(100dvh - 16px); overflow:auto; }
+      .chapter-question { display:none; }
     }
     @media (print) { :host { display: none !important; } }
   `);
@@ -470,7 +481,6 @@
   let activeIndex = -1;
   let previewIndex = -1;
   let indexTimer = 0;
-  let geometryFrame = 0;
   let railFrame = 0;
   let scrollFrame = 0;
   let hideTimer = 0;
@@ -536,8 +546,7 @@
   shadow.append(panel);
   const tools = new Map([['查找', showSearch]]);
   let toolPage = '';
-  let panelOwner = null;
-  let searchTimer = 0;
+  let stopSearch = null;
   const searchButton = icon('查找提问和回答', 'M20.5 20.5 16 16M18 10.5a7.5 7.5 0 1 1-15 0 7.5 7.5 0 1 1 15 0', () => openTools('查找'));
   const outlineButton = button('章节', () => openChapters(previewIndex));
   previewFooter.append(outlineButton, searchButton);
@@ -546,10 +555,9 @@
 
   function closeTools() {
     if (panel.matches(':popover-open')) panel.hidePopover();
-    clearTimeout(searchTimer);
+    stopSearch?.();
     body.replaceChildren();
     toolPage = '';
-    panelOwner = null;
   }
 
   panel.addEventListener('toggle', () => {
@@ -559,9 +567,8 @@
   function openTools(name, render = tools.get(name)) {
     if (!render || !questions.length) return;
     hidePreview();
-    clearTimeout(searchTimer);
+    stopSearch?.();
     toolPage = name;
-    panelOwner = root;
     tabs.replaceChildren();
     body.replaceChildren();
     panel.dataset.page = name;
@@ -580,13 +587,15 @@
     if (!panel.contains(shadow.activeElement)) tabs.querySelector('button')?.focus({preventScroll:true});
   }
 
+  const answerSelector = assistantRole + ',' + richResponse + ',.markdown';
+
   function answerBlocks(entry, index) {
     const live = findMountedQuestion(entry);
     if (!live?.boundary?.isConnected) return [];
     const range = answerRangeFor(live, index);
     const pair = live.boundary.closest(turnBoundary);
     const scope = live.turn ?? (pair?.querySelector(assistantRole) ? pair : range.commonAncestorContainer);
-    const candidates = scope.querySelectorAll(assistantRole + ',' + richResponse + ',.markdown');
+    const candidates = scope.querySelectorAll(answerSelector);
     const blocks = [];
     for (const el of candidates) {
       if (!range.intersectsNode(el) || live.boundary.contains(el) || el.contains(live.boundary) ||
@@ -607,7 +616,7 @@
     const level = el => Number(el.getAttribute('aria-level') || el.localName[1]) || 2;
     const base = Math.min(...headings.map(level));
     const top = area ? targetTop(area) + 30 : scrollViewportTop(scroller) + jumpOffset + 10;
-    const current = headings.findLast(el => targetTop(el) <= top);
+    const current = (area || activeIndex === index) && headings.findLast(el => targetTop(el) <= top);
     openTools('章节', () => {
       const heading = part('strong','chapter-title','第 ' + (index + 1) + ' 条提问 · 章节');
       tabs.prepend(heading,part('span','chapter-count',headings.length + ' 节'));
@@ -624,8 +633,14 @@
           area.scrollTop += targetTop(el) - targetTop(area) - 20;
           area.focus({preventScroll:true});
         }, 'chapter');
-        item.append(part('span','chapter-index',depth ? '' : String(++number).padStart(2,'0')),
-          part('span','',el.textContent.trim()));
+        // 标题已有编号时复用原编号，避免“01 一、”或圆点后再跟数字。
+        const title = el.textContent.trim();
+        const numbered = /^([一二三四五六七八九十百]{1,4}|\d{1,3})(?:[、．]|\.\s+)\s*(.+)$/u.exec(title);
+        if (!depth) {
+          number++;
+          item.append(part('span','chapter-index',numbered?.[1] ?? String(number).padStart(2,'0')));
+        } else if (!numbered) item.append(part('span','chapter-index'));
+        item.append(part('span','',!depth && numbered ? numbered[2] : title));
         if (el === current) item.setAttribute('aria-current','location');
         item.dataset.depth = String(depth);
         list.append(item);
@@ -669,6 +684,27 @@
     return item;
   }
 
+  // 分离式问答的共同父节点可能是整篇对话。按文档顺序归属正文，每次只扫描一次。
+  function groupAnswers(scope) {
+    const groups = new Map();
+    const mounted = questions.filter(q => q.boundary && scope.contains(q.boundary));
+    const before = (a,b) => a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING;
+    mounted.sort((a,b) => a.boundary === b.boundary ? 0 : before(a.boundary,b.boundary) ? -1 : 1);
+    let i = -1;
+    let previous = null;
+    for (const el of scope.querySelectorAll(answerSelector)) {
+      if (previous?.contains(el)) continue;
+      while (i + 1 < mounted.length && before(mounted[i+1].boundary,el)) i++;
+      const entry = mounted[i];
+      if (!entry || entry.boundary.contains(el) || el.contains(mounted[i+1]?.boundary ?? null) ||
+          (entry.turn && !entry.turn.contains(el)) || el.closest(hiddenContent)) continue;
+      if (!groups.has(entry)) groups.set(entry,[]);
+      groups.get(entry).push(el);
+      previous = el;
+    }
+    return groups;
+  }
+
   function showSearch() {
     const input = part('input');
     input.type = 'search';
@@ -676,59 +712,113 @@
     input.setAttribute('aria-label', '搜索当前对话');
     const note = part('p','note');
     const results = part('div','hits');
-    body.append(input, note, results);
-    let selected = 0;
-    let limit = 60;
+    body.append(input,note,results);
+    const scope = transcript || root;
+    const more = button('显示更多', () => appendPage(shown + 60));
+    let selected = 0, shown = 0, inputTimer = 0, refreshTimer = 0;
+    let rows = [], query = '', keyword = '', snapshot = null, groups = null;
+    let dirty = false;
+
+    // 缓存只保留打开查找时的节点引用。回答流式更新时，在内容稳定后再合并刷新。
+    const changes = new MutationObserver(records => {
+      dirty = true;
+      if (records.some(record => record.type !== 'characterData')) groups = null;
+      clearTimeout(refreshTimer);
+      refreshTimer = setTimeout(() => {
+        if (questions !== snapshot || (keyword && dirty)) render();
+      },350);
+    });
+    changes.observe(scope,{childList:true, subtree:true, characterData:true, attributes:true,
+      attributeFilter:[...roleAttributes,'data-testid','hidden','inert','aria-hidden','data-turn-key','data-dil-response']});
+    stopSearch = () => {
+      changes.disconnect();
+      clearTimeout(inputTimer);
+      clearTimeout(refreshTimer);
+      stopSearch = null;
+    };
+
     function choose(row) {
+      if (inputTimer) return render();
       const index = indexFor(row.entry);
-      if (index >= 0) visit(index, row.target);
+      if (index !== row.index) return render();
+      if (row.target && (!scope.contains(row.target) || row.target.closest(hiddenContent) ||
+          !row.target.textContent.toLowerCase().includes(keyword))) return render();
+      visit(index,row.target);
     }
-    function render() {
-      searchTimer = 0;
-      if (!input.isConnected || panelOwner !== root) return;
-      const query = input.value.trim().toLowerCase();
-      const ordinal = /^#(\d+)$/.exec(query);
-      const rows = [];
-      for (const [index, entry] of questions.entries()) {
-        const source = entry.raw || entry.text;
-        if (ordinal ? Number(ordinal[1]) === index + 1 : source.toLowerCase().includes(query)) {
-          rows.push({entry,index,source,kind:'提问'});
+
+    function appendPage(limit) {
+      more.remove();
+      const page = document.createDocumentFragment();
+      const end = Math.min(limit, rows.length);
+      for (; shown < end; shown++) {
+        const row = rows[shown];
+        const label = '第 ' + (row.index+1) + ' 条 · ' + (row.target ? '回答' : '提问');
+        const source = row.target ? row.target.textContent : (keyword && row.entry.raw) || row.entry.text;
+        page.append(resultItem(label,source,keyword,() => choose(row)));
+      }
+      if (shown < rows.length) page.append(more);
+      results.append(page);
+    }
+
+    function matchAnswers(entry,index) {
+      const blocks = groups.get(entry);
+      if (!blocks) return;
+      for (const block of blocks) {
+        if (!block.textContent.toLowerCase().includes(keyword)) continue;
+        const count = rows.length;
+        for (const target of block.querySelectorAll('p,li,pre,tr,' + headingSelector)) {
+          if (target.textContent.toLowerCase().includes(keyword) && !target.closest('.sr-only,button,' + hiddenContent) &&
+              !target.parentElement.closest('li,pre,tr')) rows.push({entry,index,target});
         }
-        if (!query || ordinal || !entry.boundary?.isConnected) continue;
-        for (const block of answerBlocks(entry, index)) {
-          if (!block.textContent.toLowerCase().includes(query)) continue;
-          const chunks = [...block.querySelectorAll('p,li,pre,tr,' + headingSelector)];
-          const match = el => el.textContent.toLowerCase().includes(query);
-          const hits = chunks.filter(el => match(el) && !el.closest('.sr-only,button,' + hiddenContent) &&
-            !el.parentElement.closest('li,pre,tr'));
-          for (const target of hits.length ? hits : [block]) {
-            rows.push({entry,index,source:target.textContent,kind:'回答',target});
-          }
+        if (count === rows.length) rows.push({entry,index,target:block});
+      }
+    }
+
+    function render() {
+      clearTimeout(inputTimer);
+      inputTimer = 0;
+      if (!input.isConnected || !scope.isConnected) return;
+      dirty = false;
+      if (snapshot !== questions) groups = null;
+      snapshot = questions;
+      const value = input.value.trim().toLowerCase();
+      const ordinal = /^#(\d+)$/.exec(value);
+      const reset = query !== value;
+      query = value;
+      keyword = ordinal ? '' : query;
+      rows = [];
+      if (ordinal) {
+        const index = Number(ordinal[1]) - 1;
+        if (snapshot[index]) rows.push({entry:snapshot[index],index});
+      } else {
+        if (query) groups ??= groupAnswers(scope);
+        for (const [index,entry] of snapshot.entries()) {
+          if (!query || (entry.raw || entry.text).toLowerCase().includes(query)) rows.push({entry,index});
+          if (query) matchAnswers(entry,index);
         }
       }
+      const limit = reset ? 60 : Math.max(60,shown);
       results.replaceChildren();
       note.textContent = rows.length ? rows.length + ' 条 · ↑ ↓ 选择，回车定位' : '没有匹配项。回答仅搜索已加载部分。';
-      for (const row of rows.slice(0, limit)) {
-        results.append(resultItem('第 ' + (row.index+1) + ' 条 · ' + row.kind, row.source, ordinal ? '' : query, () => choose(row)));
-      }
-      if (rows.length > limit) results.append(button('显示更多', () => {limit += 60; render();}));
-      selected = 0;
-      results.firstElementChild?.classList.add('selected');
+      if (reset) body.scrollTop = 0;
+      shown = 0;
+      appendPage(limit);
+      selected = reset ? 0 : Math.max(0, Math.min(selected, shown - 1));
+      results.children[selected]?.classList.add('selected');
     }
     input.addEventListener('input', () => {
-      clearTimeout(searchTimer);
-      limit = 60;
-      searchTimer = setTimeout(render, 100);
+      clearTimeout(inputTimer);
+      inputTimer = setTimeout(render, 65);
     });
     input.addEventListener('keydown', event => {
       if (event.isComposing || !['Enter','ArrowDown','ArrowUp'].includes(event.key)) return;
       event.preventDefault();
-      if (searchTimer) {clearTimeout(searchTimer); searchTimer = 0; render();}
-      const items = results.querySelectorAll('.hit');
-      if (!items.length) return;
+      if (inputTimer) render();
+      if (!shown) return;
+      const items = results.children;
       if (event.key === 'Enter') return items[selected].click();
       items[selected].classList.remove('selected');
-      selected = (selected + (event.key === 'ArrowUp' ? -1 : 1) + items.length) % items.length;
+      selected = (selected + (event.key === 'ArrowUp' ? -1 : 1) + shown) % shown;
       items[selected].classList.add('selected');
       items[selected].scrollIntoView({block:'nearest'});
     });
@@ -749,6 +839,7 @@
   readerHeader.after(meter);
   readerView.addEventListener('scroll', scheduleProgress, {passive:true});
   const savedReading = new Map();
+  const progressResize = new ResizeObserver(scheduleProgress);
   let progressFrame = 0;
   let readingReady = false;
 
@@ -763,8 +854,10 @@
       const area = readerArea();
       const max = area.scrollHeight - area.clientHeight;
       const value = !readingReady ? 0 : max > 0 ? Math.min(100, Math.max(0, Math.round(area.scrollTop * 100 / max))) : 100;
-      progress.textContent = value + '%';
-      meter.style.transform = 'scaleX(' + value / 100 + ')';
+      if (progress.textContent !== value + '%') {
+        progress.textContent = value + '%';
+        meter.style.transform = 'scaleX(' + value / 100 + ')';
+      }
     });
   }
 
@@ -778,6 +871,7 @@
   }
 
   function rememberReading() {
+    progressResize.disconnect();
     if (!readerQuestion || !readingReady) return;
     const area = readerArea();
     if (prefs.resume && (nativeReader || reader.open)) savedReading.set(getId(readerQuestion), area.scrollTop);
@@ -788,7 +882,12 @@
     readingReady = true;
     const area = readerArea();
     area.scrollTop = savedReading.get(readerQuestion.key || readerQuestion.target) || 0;
-    if (nativeReader) area.addEventListener('scroll', scheduleProgress, {passive:true});
+    if (nativeReader) {
+      area.addEventListener('scroll', scheduleProgress, {passive:true});
+      // 阅读区本身是固定高度，迟到的图片和图表只会改变内部正文的高度。
+      for (const block of area.querySelectorAll(answerSelector)) progressResize.observe(block);
+    } else progressResize.observe(readerContent);
+    progressResize.observe(area);
     readerBar(index);
   }
 
@@ -839,15 +938,19 @@
   const prefKey = hostId + ':preferences';
   const pinKey = hostId + ':stars';
   const defaults = { motion:true, blur:true, resume:true, keep:false, size:0, width:0 };
-  const prefs = {...defaults};
-  try {
-    const data = JSON.parse(localStorage.getItem(prefKey) || '{}');
-    for (const [key, value] of Object.entries(defaults)) {
-      if (typeof value === 'boolean' && typeof data[key] === 'boolean') prefs[key] = data[key];
-    }
-    if ([15,16,18,20].includes(data.size)) prefs.size = data.size;
-    if ([640,800,960].includes(data.width)) prefs.width = data.width;
-  } catch { /* 浏览器限制存储时保持内存模式。 */ }
+  function readPrefs() {
+    const result = {...defaults};
+    try {
+      const data = JSON.parse(localStorage.getItem(prefKey) || '{}');
+      for (const [key, value] of Object.entries(defaults)) {
+        if (typeof value === 'boolean' && typeof data[key] === 'boolean') result[key] = data[key];
+      }
+      if ([15,16,18,20].includes(data.size)) result.size = data.size;
+      if ([640,800,960].includes(data.width)) result.width = data.width;
+    } catch { /* 浏览器限制存储时保持内存模式。 */ }
+    return result;
+  }
+  const prefs = readPrefs();
 
   const stars = new Set();
   const visits = [];
@@ -859,7 +962,7 @@
   tools.set('历史', () => showList(true));
   tools.set('设置', showSettings);
   const getId = q => q?.key || q?.target;
-  let hashed = new Map();
+  const hashed = new Map();
   let pinGeneration = 0;
   let storeFailed = false;
 
@@ -895,29 +998,52 @@
       const digest = [...new Uint8Array(raw,0,16)].map(b=>b.toString(16).padStart(2,'0')).join('');
       hashed.set(key,digest);
     }
+    // 另一标签可能在摘要计算期间关闭了持久化。仅写入本页明确改动的收藏。
+    if (!readPrefs().keep) return;
     const stored = readStars();
     let dirty = false;
     for (const [key,id] of hashed) {
-      if (stored.has(id) && !changedStars.has(key)) stars.add(key);
-      if (stars.has(key) && !stored.has(id)) {
+      if (!changedStars.has(key)) {
+        if (stored.has(id)) stars.add(key);
+        else stars.delete(key);
+      } else if (stars.has(key) && !stored.has(id)) {
         stored.add(id);
         dirty = true;
-      } else if (!stars.has(key) && changedStars.has(key) && stored.delete(id)) dirty = true;
+      } else if (!stars.has(key) && stored.delete(id)) dirty = true;
     }
     if (dirty) {
       try { localStorage.setItem(pinKey,JSON.stringify([...stored].slice(-2000))); }
-      catch { storeFailed = true; }
+      catch { storeFailed = true; return; }
     }
+    changedStars.clear();
     paintStars();
   }
   const changedStars = new Set();
+
+  window.addEventListener('storage', event => {
+    if (event.key !== null && event.key !== prefKey && event.key !== pinKey) return;
+    const oldKeep = prefs.keep;
+    Object.assign(prefs,readPrefs());
+    if (prefs.keep !== oldKeep || !prefs.keep) {
+      pinGeneration++;
+      changedStars.clear();
+      hashed.clear();
+    }
+    if (!prefs.resume) savedReading.clear();
+    applyPreferences();
+    if (toolPage === '设置') {
+      body.replaceChildren();
+      showSettings();
+    }
+    if (prefs.keep) void syncStars();
+  });
 
   function toggleStar(i) {
     const id = getId(questions[i]);
     if (!id) return;
     if (stars.has(id)) stars.delete(id);
     else stars.add(id);
-    changedStars.add(id);
+    if (prefs.keep && typeof id === 'string') changedStars.add(id);
     paintStars();
     void syncStars();
   }
@@ -927,7 +1053,7 @@
     const row = questions[activeIndex];
     const top = scroller.scrollTop;
     if (visits.length && Math.abs(visits[0].top - top) < 5) return;
-    visits.unshift({id:getId(row),top,offset:(geometry?.offsets[activeIndex] || 0) - top});
+    visits.unshift({id:getId(row),top,offset:(getGeometry().offsetAt(activeIndex) ?? top) - top});
     if (visits.length > 40) visits.pop();
   }
 
@@ -976,15 +1102,19 @@
     wrap.append(text,field);
     field.addEventListener('change', () => {
       prefs[key] = values ? Number(field.value) : field.checked;
+      savePrefs();
       if (key === 'keep') {
         pinGeneration++;
-        if (prefs.keep) void syncStars();
-        else {
+        changedStars.clear();
+        if (prefs.keep) {
+          for (const id of stars) if (typeof id === 'string') changedStars.add(id);
+          void syncStars();
+        } else {
+          hashed.clear();
           try { localStorage.removeItem(pinKey); } catch { storeFailed = true; }
         }
       }
       if (key === 'resume' && !prefs.resume) savedReading.clear();
-      savePrefs();
       applyPreferences();
       if (storeFailed) body.append(part('p','note','浏览器限制了本地存储，设置可能无法保留。'));
     });
@@ -1077,10 +1207,11 @@
     nativeIndex = fresh && found.every(item => fresh.layout.turnIndexByKey.has(item.key)) ? fresh : null;
     if (nativeIndex) {
       const mounted = new Map(found.map(question => [question.key, question]));
-      return nativeIndex.rows.flatMap(row => {
+      const indexed = nativeIndex.rows.flatMap(row => {
         const prompt = row.turn.items.find(item => item.type === 'user-message');
         if (!prompt) return [];
         const live = mounted.get(row.rowKey);
+        mounted.delete(row.rowKey);
         const raw = typeof prompt.message === 'string' ? prompt.message : '';
         return [{
           key: row.rowKey,
@@ -1091,9 +1222,11 @@
           raw,
         }];
       });
+      if (!mounted.size) return indexed;
+      nativeIndex = null;
     }
 
-    if (!transcript?.hasAttribute('data-rail-chat-transcript')) return found;
+    if (!transcript?.hasAttribute('data-rail-chat-transcript') || found.some(q => !q.key)) return found;
     const container = findScroller(root);
     if (!container) return found;
     const offset = container.scrollTop - scrollViewportTop(container);
@@ -1444,7 +1577,8 @@
   }
 
   function indexFor(question) {
-    return question.key ? questions.findIndex(entry => entry.key === question.key) : questions.indexOf(question);
+    const id = getId(question);
+    return id ? questions.findIndex(entry => getId(entry) === id) : -1;
   }
 
   async function locateQuestion(question, request, viewportOffset = jumpOffset) {
@@ -1458,7 +1592,7 @@
         const live = findMountedQuestion(question);
         const currentTop = container.scrollTop;
         const offset = live ? currentTop + targetTop(live.target) - scrollViewportTop(container) :
-          geometry?.offsets[indexFor(question)];
+          getGeometry().offsetAt(indexFor(question));
         if (!Number.isFinite(offset)) return live;
         const wanted = Math.max(0, offset - viewportOffset);
         const limit = Math.max(0, container.scrollHeight - container.clientHeight);
@@ -1768,7 +1902,10 @@
   }
 
   function summarize(value) {
-    const text = value.replace(/\s+/gu, ' ').trim().replace(/^(?:you said|你说|您说|你說|您說)\s*[:：]\s*/iu, '');
+    // 时间线有时返回 Markdown 源文。只清理导航摘要，查找和正文保留原内容。
+    const text = value.replace(/\s+/gu, ' ').trim().replace(/^(?:you said|你说|您说|你說|您說)\s*[:：]\s*/iu, '')
+      .replace(/\[([^\]]{1,2048})\]\(https?:\/\/[^\s()]{1,2048}\)/giu, '$1')
+      .replace(/\*\*([^*]{1,512})\*\*/gu, '$1');
     let count = 0;
     let end = 0;
     for (const character of text) {
@@ -1782,6 +1919,8 @@
   function readQuestions(scope = root) {
     const entries = new Map();
     for (const node of scope.querySelectorAll(marker)) {
+      // 外层角色标记经常已经收录了同一个气泡。
+      if (entries.has(node)) continue;
       const label = node.matches(speakerLabel);
       if (label && !speakerText.test(node.textContent.trim())) continue;
       if (node.closest(assistantRole)) continue;
@@ -1845,19 +1984,38 @@
     }
   }
 
-  function updatePosition() {
-    scrollFrame = 0;
-    if (!geometry || !scroller || !ticks.length) return;
-    const top = scroller.scrollTop;
-    const readingTop = top + Math.min(jumpOffset + 45, geometry.viewport * .4);
+  function currentQuestion(top, positions) {
+    if (positions.range > 0 && top >= positions.range - 2) return ticks.length - 1;
+    const readingTop = top + Math.min(jumpOffset + 45, positions.viewport * .4);
+    // 连续滚动或流式输出通常没有跨过提问，只需要检查当前区间的边界。
+    if (activeIndex >= 0 && (activeIndex === 0 || positions.offsetAt(activeIndex) <= readingTop) &&
+        (activeIndex + 1 === ticks.length || positions.offsetAt(activeIndex + 1) > readingTop)) return activeIndex;
     let lower = 0;
-    let upper = geometry.offsets.length;
+    let upper = questions.length;
     while (lower < upper) {
       const middle = Math.floor((lower + upper) / 2);
-      if (geometry.offsets[middle] <= readingTop) lower = middle + 1;
+      if (positions.offsetAt(middle) <= readingTop) lower = middle + 1;
       else upper = middle;
     }
-    const index = geometry.range > 0 && top >= geometry.range - 2 ? ticks.length - 1 : Math.max(0, lower - 1);
+    return Math.max(0, lower - 1);
+  }
+
+  function getGeometry() {
+    // display:contents 没有可供观察的自身尺寸，滚动范围也要参与缓存校验。
+    const viewport = scroller.clientHeight;
+    const range = Math.max(0, scroller.scrollHeight - viewport);
+    if (!geometry || geometry.range !== range || geometry.viewport !== viewport) {
+      geometry = readGeometry(viewport, range);
+    }
+    return geometry;
+  }
+
+  function updatePosition() {
+    scrollFrame = 0;
+    if (!scroller || !ticks.length || !root?.isConnected) return;
+    const positions = getGeometry();
+    const top = scroller.scrollTop;
+    const index = currentQuestion(top, positions);
     if (index !== activeIndex) {
       revealTick(index);
       ticks[activeIndex]?.removeAttribute('aria-current');
@@ -1865,7 +2023,7 @@
       activeIndex = index;
     }
     if (previewIndex >= 0) {
-      const percent = geometry.range > 0 ? Math.max(0, Math.min(100, Math.round(100 * top / geometry.range))) : 0;
+      const percent = positions.range > 0 ? Math.max(0, Math.min(100, Math.round(100 * top / positions.range))) : 0;
       const label = `${previewIndex + 1} / ${questions.length} · ${percent}%`;
       if (positionLabel.textContent !== label) {
         positionLabel.textContent = label;
@@ -1878,41 +2036,38 @@
     if (!scrollFrame) scrollFrame = requestAnimationFrame(updatePosition);
   }
 
-  function readGeometry() {
-    const viewport = scroller.clientHeight;
-    const offset = scroller.scrollTop - scrollViewportTop(scroller);
-    const range = Math.max(0, scroller.scrollHeight - viewport);
+  function readGeometry(viewport, range) {
+    const entries = questions;
+    const offsets = new Map();
     const layout = nativeIndex?.layout;
-    let origin = 0;
-    if (layout && transcript) {
-      for (const turn of transcript.querySelectorAll(virtualTurn)) {
-        const top = layout.topOffsetsPx[layout.turnIndexByKey.get(turn.dataset.turnKey)];
-        if (!Number.isFinite(top)) continue;
-        origin = offset + turn.getBoundingClientRect().top - top;
-        break;
+    let origin;
+    const pageTop = node => scroller.scrollTop - scrollViewportTop(scroller) + targetTop(node);
+    function offsetAt(index) {
+      if (offsets.has(index)) return offsets.get(index);
+      const question = entries[index];
+      if (!question) return;
+      let value;
+      if (question.target?.isConnected) value = pageTop(question.target);
+      else {
+        const top = layout?.topOffsetsPx[layout.turnIndexByKey.get(question.key)];
+        if (!Number.isFinite(top)) return question.offset ?? 0;
+        if (origin === undefined) {
+          // readNativeIndex 已确认第一个挂载轮次属于这份布局。
+          const turn = transcript.querySelector(virtualTurn);
+          const base = layout.topOffsetsPx[layout.turnIndexByKey.get(turn?.dataset.turnKey)];
+          origin = Number.isFinite(base) ? pageTop(turn) - base : 0;
+        }
+        value = origin + top;
       }
+      offsets.set(index, value);
+      return value;
     }
-    return {
-      viewport,
-      range,
-      offsets: questions.map(question => {
-        if (question.target?.isConnected) return offset + targetTop(question.target);
-        const nativePosition = layout?.topOffsetsPx[layout.turnIndexByKey.get(question.key)];
-        return Number.isFinite(nativePosition) ? origin + nativePosition : question.offset ?? 0;
-      }),
-    };
-  }
-
-  function measureGeometry() {
-    geometryFrame = 0;
-    if (!scroller || !questions.length || !root?.isConnected) return;
-    geometry = readGeometry();
-    if (scrollFrame) cancelAnimationFrame(scrollFrame);
-    updatePosition();
+    return { viewport, range, offsetAt };
   }
 
   function scheduleGeometry() {
-    if (!geometryFrame) geometryFrame = requestAnimationFrame(measureGeometry);
+    geometry = null;
+    scheduleScroll();
   }
 
   // 滚动容器只负责纵向跳转。目录的横坐标由可见对话区和左侧栏共同决定。
@@ -1968,6 +2123,7 @@
   }
 
   const layoutChanges = new MutationObserver(records => {
+    if (!root?.isConnected || (transcript && !transcript.isConnected)) return scheduleSync();
     if (records.some(record => record.type === 'childList')) layoutDirty = true;
     scheduleRail();
   });
@@ -2013,6 +2169,8 @@
   }
 
   const resize = new ResizeObserver(scheduleGeometry);
+  const rowResize = new ResizeObserver(scheduleGeometry);
+  let watchRows = false;
 
   function observeTail() {
     const tail = root && root === scroller ? root.lastElementChild : null;
@@ -2032,12 +2190,17 @@
     element?.addEventListener('wheel', cancelJump, { passive: true });
     scrollSource?.addEventListener('scroll', scheduleScroll, { passive: true });
     resize.disconnect();
+    rowResize.disconnect();
+    watchRows = false;
     resetLayout();
     observedTail = null;
     geometry = null;
     if (!element) return;
     if (root) resize.observe(root);
     if (transcript && transcript !== root) resize.observe(transcript);
+    // 没有独立内容盒子时，图片等异步撑高某一轮也应立即更新高亮。
+    watchRows = Boolean(transcript && (transcript === element || getComputedStyle(transcript).display === 'contents'));
+    if (watchRows) for (const row of transcript.children) rowResize.observe(row);
     if (element !== root) resize.observe(element);
     observeTail();
   }
@@ -2085,35 +2248,63 @@
     void locateQuestion(question, request);
   }
 
-  function refreshIndex() {
+  let appendedTurns = null;
+
+  // 只有常规对话末尾新增的独立轮次可以单独读取。虚拟列表和混合变更仍以整页为准。
+  function newTurns(records) {
+    if (!questions.length || nativeIndex || !transcript || transcript.hasAttribute('data-rail-chat-transcript') ||
+        !records.every(r => r.type === 'childList' && r.target === transcript && !r.nextSibling && !r.removedNodes.length)) {
+      return null;
+    }
+    const turns = records.flatMap(r => [...r.addedNodes]).filter(node => node.nodeType === Node.ELEMENT_NODE);
+    return turns.length && turns.every(node => node.matches(turnBoundary) && !node.matches(marker) &&
+      !node.matches(virtualTurn) && !node.querySelector(virtualTurn)) ? turns : null;
+  }
+
+  function refreshIndex(turns = null) {
     window.clearTimeout(indexTimer);
     indexTimer = 0;
-    const found = root?.isConnected ? collectQuestions(readQuestions()) : [];
+    appendedTurns = null;
+    const additions = turns && transcript?.isConnected && turns.every(node => node.parentElement === transcript)
+      ? turns.flatMap(node => readQuestions(node)) : null;
+    const found = additions ? questions.concat(additions) : root?.isConnected ? collectQuestions(readQuestions()) : [];
     const changed = found.length !== questions.length || found.some((question, index) =>
       question.key !== questions[index].key || question.text !== questions[index].text);
     if (!questions.length && found.length) layoutDirty = true;
     const previous = questions;
     questions = found;
-    if (reader.open && readerQuestion) readerBar(indexFor(readerQuestion));
+    geometry = null;
+    if (reader.open && readerQuestion) {
+      const selected = indexFor(readerQuestion);
+      if (selected < 0) finishReading();
+      else readerBar(selected);
+    }
     if (!questions.length) host.hidden = true;
     if (changed) {
       if (previewIndex >= 0 && (previous[previewIndex]?.key !== found[previewIndex]?.key ||
           previous[previewIndex]?.text !== found[previewIndex]?.text)) hidePreview();
-      const reusable = new Map(previous.map((q, i) => [q.key || q.target, ticks[i]]));
-      ticks[activeIndex]?.removeAttribute('aria-current');
-      activeIndex = -1;
-      ticks = questions.map((question, index) => {
-        const tick = reusable.get(question.key || question.target) ?? document.createElement('button');
-        if (tick === rail.children[index] && tick === ticks[index] && previous[index]?.text === question.text) return tick;
+      const fragment = additions || !previous.length ? document.createDocumentFragment() : null;
+      const reusable = fragment ? null : new Map(previous.map((q, i) => [getId(q), ticks[i]]));
+      if (!additions) {
+        ticks[activeIndex]?.removeAttribute('aria-current');
+        activeIndex = -1;
+      }
+      const updated = (additions || questions).map((question, i) => {
+        const index = additions ? previous.length + i : i;
+        const tick = reusable?.get(getId(question)) ?? document.createElement('button');
+        if (!fragment && tick === rail.children[index] && tick === ticks[index] && previous[index]?.text === question.text) return tick;
         tick.type = 'button';
         tick.className = 'tick';
         tick.dataset.index = String(index);
         tick.setAttribute('aria-label', `第 ${index + 1} 条提问 · ${question.text}`);
-        if (rail.children[index] !== tick) rail.insertBefore(tick, rail.children[index] ?? null);
+        if (fragment) fragment.append(tick);
+        else if (rail.children[index] !== tick) rail.insertBefore(tick, rail.children[index] ?? null);
         return tick;
       });
+      if (fragment) rail.append(fragment);
+      ticks = additions ? ticks.concat(updated) : updated;
       while (rail.children.length > ticks.length) rail.lastElementChild.remove();
-      paintStars();
+      if (!additions || stars.size) paintStars();
       void syncStars();
     }
     const anchor = questions.find(question => question.target)?.target;
@@ -2124,25 +2315,44 @@
   }
 
   const observer = new MutationObserver(records => {
+    if (transcript && (!transcript.isConnected || !root.contains(transcript))) return scheduleSync();
+    for (const record of records) {
+      if (record.target !== transcript) continue;
+      if (record.attributeName === conversationAttr) return scheduleSync();
+      if (!watchRows || record.type !== 'childList') continue;
+      for (const node of record.removedNodes) if (node.nodeType === 1) rowResize.unobserve(node);
+      for (const node of record.addedNodes) if (node.nodeType === 1) rowResize.observe(node);
+      scheduleGeometry();
+    }
     if (records.some(record => record.type === 'childList' && record.target === root)) {
       observeTail();
       scheduleGeometry();
     }
-    if (indexTimer) return;
+    if (indexTimer && !appendedTurns) return;
+    let lastAnswer = null;
     const relevant = records.some(record => {
       const element = record.target.nodeType === Node.ELEMENT_NODE ? record.target : record.target.parentElement;
-      if (!element || element.closest(assistantRole)) return false;
+      if (!element) return false;
       if (record.type === 'attributes') {
         const old = record.oldValue;
         const wasUser = old === 'user' || old === 'user-message' || old?.endsWith(':user') ||
           (record.attributeName === 'data-user-message-bubble' && old === 'true');
-        return wasUser || element.matches(marker) || Boolean(element.querySelector(marker));
+        if (wasUser) return true;
       }
+      // 一帧内追加多段文本时，复用同一回答容器的判定。
+      if (element === lastAnswer) return false;
+      if (element.closest(assistantRole)) {
+        lastAnswer = element;
+        return false;
+      }
+      if (record.type === 'attributes') return element.matches(marker) || Boolean(element.querySelector(marker));
       if (element.closest(marker)) return true;
       return [...record.addedNodes, ...record.removedNodes].some(node =>
         node.nodeType === Node.ELEMENT_NODE && (node.matches(marker) || node.querySelector(marker)));
     });
-    if (relevant) indexTimer = window.setTimeout(refreshIndex, questions.length ? 180 : 0);
+    if (!relevant) return;
+    appendedTurns = indexTimer ? null : newTurns(records);
+    if (!indexTimer) indexTimer = window.setTimeout(() => refreshIndex(appendedTurns), questions.length ? 180 : 0);
   });
 
   function isDisplayed(element) {
@@ -2169,15 +2379,20 @@
   const mountSelector = `[${conversationAttr}],${threadScroller},${mainSelector}`;
   let mountFrame = 0;
   let mountTimeout = 0;
+  function scheduleSync() {
+    if (mountFrame || document.hidden) return;
+    mountFrame = requestAnimationFrame(() => {
+      mountFrame = 0;
+      syncThread();
+    });
+  }
+
   const mounting = new MutationObserver(records => {
     if (mountFrame || document.hidden) return;
     for (const record of records) {
       if (record.type !== 'attributes' && ![...record.addedNodes].some(el =>
         el.nodeType === 1 && (el.matches(mountSelector) || el.querySelector(mountSelector)))) continue;
-      mountFrame = requestAnimationFrame(() => {
-        mountFrame = 0;
-        syncThread();
-      });
+      scheduleSync();
       break;
     }
   });
@@ -2240,7 +2455,7 @@
       attributes: true,
       attributeOldValue: true,
       attributeFilter: [
-        ...roleAttributes, 'data-testid', 'data-user-message-bubble', 'data-chatgpt-search-unit-key',
+        ...roleAttributes, conversationAttr, 'data-testid', 'data-user-message-bubble', 'data-chatgpt-search-unit-key',
         'data-chatgpt-search-message-ids', 'data-turn-key', 'data-turn-id', 'hidden', 'aria-hidden', 'inert',
       ],
     });
@@ -2334,8 +2549,15 @@
   });
   window.addEventListener('popstate', syncThread);
   window.navigation?.addEventListener('currententrychange', syncThread);
-  // ChatGPT 有时在路由切换后才挂载对话正文。
-  window.setInterval(() => { if (!document.hidden) syncThread(); }, 900);
+  // 正常切换由路由和挂载事件处理。稳定页面只偶尔复核可见性，后台不读布局。
+  let nextCheck = performance.now() + 9000;
+  window.setInterval(() => {
+    if (document.hidden) return;
+    if (location.pathname === path && !nativeReader && performance.now() < nextCheck &&
+        (!root ? !/\/(c|share)\//.test(path) : transcript?.isConnected && root.isConnected && !host.hidden)) return;
+    syncThread();
+    nextCheck = performance.now() + 9000;
+  }, 900);
   syncThread();
 
   function createMarkdownLexer() {
