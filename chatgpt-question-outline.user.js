@@ -2,6 +2,7 @@
 // @name         ChatGPT 提问导航
 // @namespace    chatgpt-question-outline
 // @version      3.0.0
+// @author       https://github.com/yuanqimanong
 // @description  在 ChatGPT 对话中查找提问和章节，收藏、连续阅读，并可选优化页面显示和滚动。
 // @match        https://chatgpt.com/*
 // @noframes
