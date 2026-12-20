@@ -14,7 +14,7 @@
   <img src="docs/preview.png" width="444" alt="鼠标悬停在第 3 条提问上，预览卡片底部有章节、查找、收藏、设置和轻量阅读入口">
 </p>
 
-<p align="center">作者 <a href="https://github.com/yuanqimanong">@yuanqimanong</a> · <a href="#版本记录">3.2.0</a> · 本地查找 · 无需 API 密钥</p>
+<p align="center">作者 <a href="https://github.com/yuanqimanong">@yuanqimanong</a> · <a href="#版本记录">3.2.1</a> · 本地查找 · 无需 API 密钥</p>
 
 ## 快速上手
 
@@ -119,6 +119,10 @@
 [提交问题](https://github.com/yuanqimanong/chatgpt-question-outline/issues/new)时请附浏览器版本、脚本版本和复现步骤。截图请遮住账号、对话地址和真实问答。本文截图均使用虚构对话。
 
 ## 版本记录
+
+**3.2.1**
+
+- 提问刻度和预览卡跟随会话内容显示。展开侧栏的项目菜单时，菜单会盖住重叠的部分，点击菜单不会误跳到提问。
 
 **3.2.0**
 

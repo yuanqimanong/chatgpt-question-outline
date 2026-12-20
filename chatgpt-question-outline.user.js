@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ChatGPT 提问导航
 // @namespace    chatgpt-question-outline
-// @version      3.2.0
+// @version      3.2.1
 // @author       https://github.com/yuanqimanong
 // @description  在 ChatGPT 对话中查找提问和章节，收藏、连续阅读，并可选优化页面显示和滚动。
 // @match        https://chatgpt.com/*
@@ -44,7 +44,7 @@
 
   const host = document.createElement('div');
   host.id = hostId;
-  host.dataset.version = '3.2.0';
+  host.dataset.version = '3.2.1';
   host.hidden = true;
   const shadow = host.attachShadow({ mode: 'open' });
   const sheet = new CSSStyleSheet();
@@ -56,7 +56,6 @@
       margin: 0 !important;
       transform: none !important;
       direction: ltr;
-      z-index: 1000;
       display: flex;
       align-items: center;
       pointer-events: none;
@@ -484,7 +483,7 @@
   reader.append(readerHeader, readerView);
 
   shadow.append(controls, reader);
-  // body 有 transform 时会改变固定定位的参考系，目录始终使用视口坐标。
+  // 等待会话挂载，找到时间线后再把导航放到它旁边。
   document.documentElement.append(host);
 
   let root = null;
@@ -2199,6 +2198,9 @@
     readerQuestion = entry;
     hidePreview();
     readerStatus('正在加载这一轮…');
+    // 全屏阅读的底板需要盖住站点顶栏，退出后恢复到会话所在的图层。
+    if (host.parentElement !== document.documentElement) document.documentElement.append(host);
+    host.style.zIndex = '1000';
     reader.showModal();
     readerView.scrollTop = 0;
     readerView.focus({ preventScroll: true });
@@ -2259,6 +2261,8 @@
     readerContent.replaceChildren();
     const tick = ticks[indexFor(readerQuestion)];
     readerQuestion = null;
+    host.style.removeProperty('z-index');
+    if (!host.hidden && root?.isConnected) mountRail();
     restoringFocus = true;
     tick?.focus({ preventScroll: true });
     restoringFocus = false;
@@ -2441,6 +2445,22 @@
     scheduleScroll();
   }
 
+  function mountRail() {
+    // 跳过会改变 fixed 参考系的祖先。360 极速版中不能靠 offsetParent 识别它们。
+    let anchor = root;
+    for (let el = root.parentElement; el && el !== document.documentElement; el = el.parentElement) {
+      const css = getComputedStyle(el);
+      if ([css.transform, css.translate, css.rotate, css.scale, css.perspective, css.filter, css.backdropFilter]
+        .some(value => value && value !== 'none') || css.contentVisibility === 'auto' ||
+        /layout|paint|strict|content/.test(css.contain) ||
+        /transform|translate|rotate|scale|perspective|filter|contain/.test(css.willChange)) anchor = el;
+    }
+    // 紧跟会话容器并使用相同层级，不侵入虚拟列表，也不越过侧栏菜单。
+    const layer = getComputedStyle(anchor).zIndex;
+    if (host.style.zIndex !== layer) host.style.zIndex = layer;
+    if (host.previousElementSibling !== anchor) anchor.after(host);
+  }
+
   // 滚动容器只负责纵向跳转。目录的横坐标由可见对话区和左侧栏共同决定。
   function positionRail() {
     railFrame = 0;
@@ -2448,6 +2468,7 @@
       if (!host.hidden) host.hidden = true;
       return;
     }
+    if (!reader.open && !toolPage) mountRail();
     if (layoutDirty) watchLayout();
     const viewport = window.visualViewport;
     const start = viewport?.offsetLeft ?? 0;
@@ -2802,6 +2823,7 @@
     readerReturn = null;
     if (reader.open) reader.close();
     endReader();
+    if (!host.isConnected) document.documentElement.append(host);
     operation++;
     if (path !== pathname) {
       knownQuestions.clear();

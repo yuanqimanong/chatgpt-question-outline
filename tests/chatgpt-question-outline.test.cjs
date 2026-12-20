@@ -102,6 +102,49 @@ test('sidebar shifts the whole pane without resizing it', async t => {
   await expectRail(page, 220);
 });
 
+test('project menu covers the rail and preview inside an isolated app without moving the rail', async t => {
+  const page = await fixture(t, `<div id="app">
+    <aside id="stage-slideover-sidebar"><button role="menuitem" hidden>项目设置</button></aside>
+    ${pane('alpha')}</div>`, `
+    #app { isolation:isolate }
+    aside { position:fixed; inset:0 auto 0 0; width:335px; z-index:3 }
+    main { position:relative; margin-left:335px; z-index:2; background:white }
+    [role="menuitem"] { position:absolute; left:270px; top:360px; width:180px; height:60px }`);
+  await expectRail(page, 345);
+  const tick = page.locator('.tick').nth(5);
+  await tick.hover();
+  const item = page.getByRole('menuitem', { includeHidden: true });
+  await item.evaluate(el => {
+    el.hidden = false;
+    el.addEventListener('click', () => { el.hidden = true; });
+  });
+  await expectRail(page, 345);
+  // Cover a tick and the left edge of the open preview, leaving lower ticks available.
+  assert.deepEqual(await page.evaluate(() => [[363, 391], [400, 391], [363, 481]].map(([x, y]) => {
+    const el = document.elementFromPoint(x, y);
+    return el.getAttribute('role') || el.id;
+  })), ['menuitem', 'menuitem', 'chatgpt-question-outline']);
+  await page.mouse.click(363, 391);
+  assert.equal(await item.isVisible(), false);
+  assert.equal(await page.locator('main').evaluate(el => el.scrollTop), 0);
+  await tick.click();
+  await page.waitForFunction(() => document.querySelector('main').scrollTop === 5 * 320 - 82);
+});
+
+test('a portal menu stays above ticks while the full reader still covers the page header', async t => {
+  const page = await fixture(t, `<header>ChatGPT</header>${pane('alpha')}`, `
+    header, [role="menu"] { position:fixed; inset:0 0 auto; height:70px }
+    header { z-index:50 }
+    [role="menu"] { top:360px; left:200px; width:180px }`);
+  await page.locator('.tick').first().hover();
+  await page.locator('.reader-button').click();
+  await page.locator('article:popover-open').waitFor();
+  await page.locator('.reader-close').click();
+  await page.evaluate(() => document.body.insertAdjacentHTML('beforeend', '<div role="menu">项目设置</div>'));
+  await expectRail(page, 250);
+  assert.equal(await page.evaluate(() => document.elementFromPoint(268, 391).getAttribute('role')), 'menu');
+});
+
 test('a sidebar mounted alongside the first prompt is respected from the first visible frame', async t => {
   const page = await fixture(t, '<main></main>', 'main { margin:0; width:100% }', '/g/g-p-p/unstarted');
   await page.evaluate(() => history.replaceState({}, '', '/g/g-p-p/c/alpha'));
