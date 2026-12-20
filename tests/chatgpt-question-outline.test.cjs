@@ -731,6 +731,127 @@ test('a distant unmounted target uses the virtual origin, then aligns its mounte
   await page.locator('.tick[aria-current][data-index="80"]').waitFor();
 });
 
+const followUp = (id, title) => `<div data-chatgpt-search-message-ids="${id}"
+    data-chatgpt-search-unit-key="${id}:user" data-accepted-prompt-id="${id}">
+    <div data-user-message-bubble="true">${title}</div></div>`;
+const responseTo = id => `<div data-message-author-role="assistant"><h2>Section ${id}</h2><p>Reply ${id}</p></div>`;
+
+test('separate prompts in one row keep their own answers, chapters and reader boundaries', async t => {
+  const parts = followUp('a','Opening') + responseTo('a') + followUp('b','Repeated') +
+    followUp('c','Repeated') + responseTo('c');
+  const page = await fixture(t,`<main ${timeline}><section ${transcript}="alpha" data-rail-chat-transcript>
+    <article data-turn-key="one">${parts}</article></section></main>`, 'article { min-height:1800px }');
+  const ticks = page.locator('.tick');
+  assert.equal(await ticks.count(),3);
+  await ticks.first().hover();
+  await page.locator('.preview').getByText('章节').click();
+  assert.equal(await page.locator('.chapter').count(),1);
+  assert.match(await page.locator('.chapter').textContent(),/Section a/);
+  await page.keyboard.press('Escape');
+  await openSearch(page);
+  await page.getByRole('searchbox').fill('Reply c');
+  await page.locator('.hit mark').waitFor();
+  assert.match(await page.locator('.hit').textContent(),/第 3 条 · 回答/);
+  await page.locator('.tools').getByLabel('关闭').click();
+  await ticks.nth(1).hover();
+  await page.locator('.reader-button').click();
+  const answer = page.locator('.reader-content > section');
+  await answer.waitFor();
+  assert.match(await answer.textContent(),/没有已加载的回答/);
+  await page.locator('.reader-header').getByText('下一条').click();
+  await answer.filter({hasText:'Reply c'}).waitFor();
+  assert.doesNotMatch(await answer.textContent(),/Reply a/);
+});
+
+test('a virtual row indexes each follow-up before mount and aligns the selected bubble after mount', async t => {
+  const page = await fixture(t,pane('alpha',1).replace('data-turn-id','data-turn-key'),
+    'main section { height:6400px }','/');
+  await page.evaluate(html => {
+    const rows = [
+      {rowKey:'alpha-0',turn:{items:[{type:'user-message',message:'Q0'}]}},
+      {rowKey:'group',turn:{items:['a','b','c'].map(id=>({type:'user-message',messageId:id,message:'Q'+id}))}},
+      {rowKey:'tail',turn:{items:[{type:'user-message',message:'Tail'}]}},
+    ];
+    const layout = {turnIndexByKey:new Map([['alpha-0',0],['group',1],['tail',2]]),
+      topOffsetsPx:[0,3200,4800],heightsPx:[3200,1600,1600]};
+    document.querySelector('article').__reactFiber$stub = {
+      memoizedState:{memoizedState:rows,next:{memoizedState:layout}},
+    };
+    document.querySelector('main').addEventListener('scroll', function mount() {
+      if (Math.abs(this.scrollTop - (3200-82)) > 2) return;
+      this.removeEventListener('scroll',mount);
+      this.querySelector('section').insertAdjacentHTML('beforeend',html);
+    });
+    history.pushState({},'', '/c/alpha');
+  },`<article data-turn-key="group" style="margin-top:2880px">${followUp('a','Qa')}
+    ${followUp('b','Qb')}${followUp('c','Qc')}${responseTo('c')}</article>`);
+  await page.locator('.tick').first().waitFor();
+  assert.equal(await page.locator('.tick').count(),5);
+  const followUpTick = page.locator('.tick').nth(3);
+  assert.match(await followUpTick.getAttribute('aria-label'),/Qc$/);
+  await followUpTick.click();
+  await page.waitForFunction(() => Math.abs(document.querySelector('[data-accepted-prompt-id="c"]')?.getBoundingClientRect().top-82)<2);
+  await page.locator('.tick[aria-current][data-index="3"]').waitFor();
+  assert.equal(await page.locator('.tick').count(),5);
+  // Some layouts expose the message ID in the row data only.
+  await page.locator('[data-accepted-prompt-id="c"]').evaluate(el => {
+    el.dataset.messageAuthorRole = 'user';
+    el.removeAttribute('data-accepted-prompt-id');
+    el.removeAttribute('data-chatgpt-search-message-ids');
+  });
+  await page.waitForTimeout(260);
+  assert.match(await page.locator('.tick').last().getAttribute('aria-label'), /Tail$/);
+  await page.locator('.tick').first().click();
+  await page.locator('.tick[aria-current][data-index="0"]').waitFor();
+  await followUpTick.click();
+  await page.locator('.tick[aria-current][data-index="3"]').waitFor();
+  assert.ok(Math.abs((await page.locator('[data-user-message-bubble]').last().boundingBox()).y - 82) < 2);
+});
+
+test('chapters at the scroll limit follow the last selection in the conversation and reader', async t => {
+  const html = '<h2>Overview</h2><div style="height:1000px"></div><h2>Details</h2><h2>Files</h2>';
+  const page = await fixture(t,pane('alpha',3).replace('alpha A2',html));
+  const last = page.locator('.tick').last();
+  const chapters = page.locator('.chapter');
+  const current = page.locator('.chapter[aria-current]');
+  for (const reader of [false,true]) {
+    if (reader) {
+      await last.hover();
+      await page.locator('.reader-button').click();
+    }
+    const container = page.locator(reader ? 'article:popover-open' : 'main');
+    const open = async () => {
+      if (!reader) await last.hover();
+      await page.locator(reader ? '.reader-header' : '.preview').getByText('章节').click();
+    };
+    const bottom = await container.evaluate(el => {
+      el.scrollTop = el.scrollHeight;
+      return el.scrollTop;
+    });
+    assert.ok(bottom > 0);
+    if (!reader) await page.locator('.tick[data-index="2"][aria-current]').waitFor();
+    await open();
+    assert.match(await current.textContent(), /Files$/);
+    await chapters.nth(1).click();
+    assert.equal(await container.evaluate(el => el.scrollTop), bottom);
+    await open();
+    assert.match(await current.textContent(), /Details$/);
+    await page.locator('.tools').getByLabel('关闭').click();
+    await container.evaluate(el => {
+      el.scrollTop -= 180;
+      return new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
+    });
+    await container.evaluate(el => { el.scrollTop = el.scrollHeight; });
+    await open();
+    assert.match(await current.textContent(), /Files$/);
+    await chapters.last().click();
+    await open();
+    assert.match(await current.textContent(), /Files$/);
+    await chapters.first().click();
+    assert.ok(await container.evaluate(el => el.scrollTop) < bottom);
+  }
+});
+
 test('previewing an earlier answer does not highlight its last chapter as current', async t => {
   const page = await fixture(t,pane('alpha',12).replace('alpha A0','<h2>First</h2><h2>Second</h2>'));
   await page.locator('main').evaluate(el => { el.scrollTop = 1600; });
@@ -925,6 +1046,70 @@ test('search groups split answers once, skips hidden branches and keeps earlier 
   assert.equal(Math.round((await page.locator('main p').nth(118).boundingBox()).y),82);
 });
 
+test('rebuilt answers keep message images and searchable file labels without copying their controls', async t => {
+  const image = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==';
+  const page = await fixture(t,article(`<p><button data-message-image><img alt="Diagram" src="${image}" width="207"
+    onload="void 0"><span>Zoom</span></button><button data-message-image hidden><img src="${image}"></button></p>
+    <ul><li><span data-file-reference role="button" onclick="void 0">Plan.zip<span class="sr-only">Download</span></span> — source</li></ul>
+    <button>Copy</button>`));
+  await page.locator('.tick').first().hover();
+  await page.locator('.reader-button').click();
+  const answer = page.locator('.reader-content > section');
+  await answer.waitFor();
+  assert.equal(await answer.locator('img').count(),1);
+  assert.equal(await answer.locator('img').getAttribute('alt'),'Diagram');
+  assert.equal(await answer.locator('button,[role=button],a,[onclick],[onload]').count(),0);
+  assert.equal(await answer.locator('li').textContent(),'Plan.zip — source');
+  assert.doesNotMatch(await answer.textContent(),/Copy|Zoom|Download/);
+  await page.locator('.reader-close').click();
+  await openSearch(page);
+  await page.getByRole('searchbox').fill('Plan.zip');
+  await page.locator('.hit mark').filter({hasText:'Plan.zip'}).waitFor();
+  assert.doesNotMatch(await page.locator('.hit').textContent(), /Download/);
+});
+
+test('answer search excludes nested hidden text and controls from matches and snippets', async t => {
+  const page = await fixture(t, article(`
+    <div class="markdown">
+      <div hidden><button>子项</button><p>隐藏副本测试</p></div>
+      <button>仅供操作测试</button>
+      <p>可拆卸<strong>隔板</strong><span aria-hidden="true">重复测试</span><span class="sr-only">读屏测试</span></p>
+      <div inert>停用测试</div>
+      <pre><span role="button">复制测试</span><code>const <span>count</span> = 42;</code></pre>
+      无段落的正文
+    </div>`));
+  await openSearch(page);
+  const search = page.getByRole('searchbox');
+  await search.fill('测试');
+  await page.locator('.tools .note').filter({hasText:'没有匹配项'}).waitFor();
+  assert.equal(await page.locator('.hit').count(), 0);
+  for (const text of ['可拆卸隔板', 'const count', '无段落的正文']) {
+    await search.fill(text);
+    await page.locator('.hit mark').filter({hasText:text}).waitFor();
+    assert.doesNotMatch(await page.locator('.hit').textContent(), /测试/);
+  }
+});
+
+test('moving back up through long search results keeps the selected row below the input', async t => {
+  const page = await fixture(t, pane('alpha', 40));
+  await openSearch(page);
+  const search = page.getByRole('searchbox');
+  for (const [width,height] of [[1360,800],[320,240]]) {
+    await page.setViewportSize({width,height});
+    await search.press('ArrowUp');
+    assert.match(await page.locator('.hit.selected').textContent(), /Q39$/);
+    await search.press('ArrowDown');
+    const input = await search.boundingBox();
+    const first = await page.locator('.hit.selected').boundingBox();
+    const list = await page.locator('.hits').boundingBox();
+    assert.ok(first.y >= input.y + input.height, 'the top result is obscured by the search field');
+    assert.ok(first.y >= list.y - 1 && first.y + first.height <= Math.min(height,list.y + list.height) + 1);
+  }
+  await search.press('Enter');
+  await page.locator('.tools').waitFor({state:'hidden'});
+  await page.locator('.tick[aria-current][data-index="0"]').waitFor();
+});
+
 test('search refreshes changed answers without new input and stops observing when dismissed', async t => {
   const page = await fixture(t,pane('alpha',4).replace('alpha A1','<p>pending</p>'));
   await openSearch(page);
@@ -944,4 +1129,213 @@ test('search refreshes changed answers without new input and stops observing whe
   await page.waitForTimeout(420);
   assert.equal(await page.locator('.hit').count(),0);
   assert.equal(await page.locator('.tools [name=resume]').isVisible(),true);
+});
+
+// 模拟 ChatGPT 把几次追问放在一行，只有最近的一行在 DOM 中的情形。
+async function historyFixture(t) {
+  const page = await fixture(t,pane('alpha',1).replace('data-turn-id','data-turn-key'),
+    'main section { position:relative; height:5200px } article { position:absolute; width:90% }','/');
+  await page.evaluate(html => {
+    const main = document.querySelector('main');
+    const first = main.querySelector('article');
+    const rows = [
+      {rowKey:'alpha-0',turn:{items:[
+        {type:'user-message',message:'alpha Q0'},
+        {type:'assistant-message',content:'stale archive'},
+      ]}},
+      {rowKey:'group',turn:{items:[
+        {type:'user-message',messageId:'a',message:'same'},
+        {type:'assistant-message',content:'a separate answer'},
+        {type:'user-message',messageId:'b',message:'same'},
+        {type:'chatgpt-reasoning-group',content:'private trace'},
+        {type:'assistant-message',phase:'commentary',content:'private progress'},
+        {type:'assistant-message',hidden:true,content:'private copy'},
+        {type:'assistant-message',phase:'final_answer',content:'## Heading\n\nEarlier **archive** [Plan.zip](sandbox:/private/Plan.zip)'},
+      ]}},
+      {rowKey:'tail',turn:{items:[{type:'user-message',message:'last'}]}},
+    ];
+    const layout = {turnIndexByKey:new Map(rows.map((row,i)=>[row.rowKey,i])),
+      topOffsetsPx:[0,2200,4100],heightsPx:[2200,1900,1100]};
+    first.__reactFiber$stub = {memoizedState:{memoizedState:rows,next:{memoizedState:layout}}};
+    main.addEventListener('scroll', function mount() {
+      if (this.scrollTop < 1900 || this.querySelector('[data-turn-key=group]')) return;
+      this.querySelector('section').insertAdjacentHTML('beforeend',html);
+      setTimeout(() => this.querySelector('#delayed')?.insertAdjacentHTML('beforeend',
+        '<p id="landing">Earlier <strong>archive</strong> Plan.zip</p>'),350);
+    });
+    history.pushState({},'', '/c/alpha');
+  },`<article style="top:2200px" data-turn-key="group">${followUp('a','same')}${responseTo('a')}
+    ${followUp('b','same')}<div id="delayed" data-message-author-role="assistant"><h2>Heading</h2></div></article>`);
+  await page.locator('.tick').nth(3).waitFor();
+  return page;
+}
+
+test('history search finds offscreen assistant text by follow-up, then waits for the matching paragraph', async t => {
+  const page = await historyFixture(t);
+  await openSearch(page);
+  const search = page.getByRole('searchbox');
+  await search.fill('earlier archive');
+  await page.locator('.hit mark').filter({hasText:'Earlier archive'}).waitFor({timeout:1500});
+  assert.match(await page.locator('.hit small').textContent(),/第 3 条 · 回答.*历史/);
+  assert.doesNotMatch(await page.locator('.hit').textContent(), /private|sandbox:|\*\*/);
+  assert.equal(await page.locator('main').evaluate(el=>el.scrollTop),0);
+  assert.equal(await page.locator('#landing').count(),0);
+  await search.press('Enter');
+  await page.waitForFunction(()=>Math.abs(document.getElementById('landing')?.getBoundingClientRect().top - 82)<2);
+  await openSearch(page);
+  await search.fill('archive');
+  await page.locator('.hit mark').waitFor();
+  assert.equal(await page.locator('.hit small').textContent(),'第 3 条 · 回答');
+  await page.locator('.tool-tabs').getByText('历史').click();
+  await page.getByText('返回上次位置').click();
+  await page.waitForFunction(()=>document.querySelector('main').scrollTop===0);
+});
+
+test('history search omits hidden messages, thought traces, URLs and stale duplicates of rendered answers', async t => {
+  const page = await historyFixture(t);
+  await openSearch(page);
+  const search = page.getByRole('searchbox');
+  await search.fill('Plan.zip');
+  await page.locator('.hit mark').filter({hasText:'Plan.zip'}).waitFor({timeout:1500});
+  await search.fill('private');
+  await page.locator('.note').filter({hasText:'没有匹配项'}).waitFor();
+  await search.fill('archive');
+  await page.locator('.hit mark').waitFor();
+  assert.equal(await page.locator('.hit').count(),1);
+  assert.doesNotMatch(await page.locator('.hit').textContent(),/stale/);
+  await search.fill('#2');
+  await page.locator('.hit small').filter({hasText:'第 2 条 · 提问'}).waitFor();
+  assert.equal(await page.locator('main').evaluate(el=>el.scrollTop),0);
+  assert.equal(await page.evaluate(()=>Object.values(localStorage).join('').includes('archive')),false);
+});
+
+async function pagedHistory(t) {
+  const page = await fixture(t,pane('alpha',6).replace('section ','section data-rail-chat-transcript ')
+    .replaceAll('data-turn-id','data-turn-key'),'main {overflow-anchor:none}');
+  await page.locator('main').evaluate(main=>{
+    main.scrollTop=760;
+    window.loads=0;
+    main.addEventListener('scroll',()=>{
+      if (main.scrollTop!==0 || window.loads>=2) return;
+      const n=++window.loads;
+      const section=main.querySelector('section');
+      section.setAttribute('aria-busy','true');
+      setTimeout(()=>{
+        const article=section.querySelector('article').cloneNode(true);
+        article.dataset.turnKey='page-'+n;
+        article.querySelector('[data-user-message-bubble]').textContent='Old prompt '+n;
+        article.querySelector('[data-message-author-role=assistant]').innerHTML='<p>Old answer '+n+'</p>';
+        section.prepend(article);
+        main.scrollTop=320;
+        section.removeAttribute('aria-busy');
+      },n===1?240:440);
+    });
+  });
+  await page.locator('.tick[data-index="2"][aria-current]').waitFor();
+  return page;
+}
+
+test('history loading follows multiple prepends, preserves the latest query and restores the reading anchor',async t=>{
+  const page=await pagedHistory(t);
+  const anchor=page.locator('[data-turn-key=alpha-2]');
+  const before=(await anchor.boundingBox()).y;
+  await page.locator('.tick').last().hover();
+  assert.match(await page.locator('.preview').innerText(),/可能未加载/);
+  await openSearch(page);
+  const search=page.getByRole('searchbox');
+  await search.fill('Old answer 1');
+  await page.getByRole('button',{name:'加载更早消息'}).click({timeout:1500});
+  await page.getByRole('button',{name:'停止加载'}).waitFor();
+  await search.fill('Old answer 2');
+  await page.locator('.hit mark').filter({hasText:'Old answer 2'}).waitFor();
+  await page.getByRole('button',{name:'停止加载'}).waitFor({state:'hidden',timeout:7000});
+  assert.equal(await page.locator('.tick').count(),8);
+  assert.equal(await page.locator('.hit small').textContent(),'第 1 条 · 回答');
+  assert.equal((await anchor.boundingBox()).y,before);
+  assert.equal(await page.evaluate(()=>window.loads),2);
+  assert.equal(await page.locator('main').evaluate(el=>el.scrollTop),1400);
+  await page.locator('.tool-tabs').getByText('历史').click();
+  assert.equal(await page.locator('.hit').count(),0);
+});
+
+test('history loading is cancellable and cannot keep scrolling after dismissal or switching conversations',async t=>{
+  const page=await pagedHistory(t);
+  await openSearch(page);
+  await page.getByRole('button',{name:'加载更早消息'}).click({timeout:1500});
+  await page.waitForFunction(()=>window.loads===1);
+  await page.getByRole('button',{name:'停止加载'}).click();
+  await page.getByRole('button',{name:'停止加载'}).waitFor({state:'hidden'});
+  await page.waitForTimeout(600);
+  assert.equal(await page.evaluate(()=>window.loads),1);
+  assert.equal(await page.locator('main').evaluate(el=>el.scrollTop),1080);
+  await page.getByRole('button',{name:'加载更早消息'}).click();
+  await page.evaluate(html=>{
+    history.pushState({},'', '/c/beta');
+    document.querySelector('main').outerHTML=html;
+    document.querySelector('main').scrollTop=555;
+  },pane('beta',8));
+  await page.locator('.tick[aria-label*="beta Q0"]').waitFor();
+  await page.waitForTimeout(750);
+  assert.equal(await page.locator('main').evaluate(el=>el.scrollTop),555);
+  assert.equal(await page.locator('.tools').isVisible(),false);
+  await openSearch(page);
+  assert.equal(await page.locator('.hit').count(),8);
+  assert.equal(await page.getByRole('button',{name:'加载更早消息'}).count(),0);
+});
+
+test('history loading restores the bottom and retains temporarily mounted text without a native index',async t=>{
+  const page=await fixture(t,pane('alpha',1).replace('section ','section data-rail-chat-transcript ')
+    .replace('data-turn-id','data-turn-key').replace('alpha-0','alpha-4'),
+    'main section {height:3200px;position:relative} article {position:absolute;top:2400px;width:90%}','/');
+  await page.evaluate(()=>{
+    const main=document.querySelector('main');
+    const section=main.querySelector('section');
+    main.scrollTop=2400;
+    main.addEventListener('scroll',()=>{
+      const n=Math.min(4,Math.round(main.scrollTop/600));
+      if (section.firstElementChild.dataset.turnKey==='alpha-'+n) return;
+      const next=section.firstElementChild.cloneNode(true);
+      next.dataset.turnKey='alpha-'+n;
+      next.style.top=n*600+'px';
+      next.querySelector('[data-user-message-bubble]').textContent='Question '+n;
+      next.querySelector('[data-message-author-role=assistant]').innerHTML='<p>Page '+n+'</p><span hidden>private copy</span>';
+      section.replaceChildren(next);
+    });
+    history.pushState({},'', '/c/alpha');
+  });
+  await page.locator('.tick').first().waitFor();
+  await openSearch(page);
+  const search=page.getByRole('searchbox');
+  await search.fill('Page 2');
+  await page.getByRole('button',{name:'加载更早消息'}).click();
+  await page.getByRole('button',{name:'停止加载'}).waitFor({state:'hidden',timeout:6500});
+  await page.locator('.hit small').filter({hasText:'回答 · 历史'}).waitFor();
+  assert.doesNotMatch(await page.locator('.hit').textContent(),/private/);
+  assert.equal(await page.locator('main').evaluate(el=>el.scrollTop),2400);
+  assert.equal(await page.locator('main').getByText('Page 2').count(),0);
+  await search.fill('Page 1');
+  await page.locator('.hit mark').filter({hasText:'Page 1'}).waitFor();
+  assert.equal(await page.locator('.tick').count(),5);
+  await page.locator('.hit').click();
+  await page.locator('main p').filter({hasText:'Page 1'}).waitFor();
+});
+
+test('history loading stops when dismissed and respects a subsequent manual scroll',async t=>{
+  const page=await historyFixture(t);
+  const main=page.locator('main');
+  await main.evaluate(el=>{el.scrollTop=356});
+  await openSearch(page);
+  await page.getByRole('button',{name:'加载更早消息'}).click();
+  await page.waitForFunction(()=>document.querySelector('main').scrollTop===0);
+  await page.locator('.tool-tabs [aria-label="关闭"]').click();
+  await page.waitForFunction(()=>document.querySelector('main').scrollTop===356);
+  await openSearch(page);
+  await page.getByRole('button',{name:'加载更早消息'}).click();
+  await page.waitForFunction(()=>document.querySelector('main').scrollTop===0);
+  await main.evaluate(el=>{
+    el.dispatchEvent(new WheelEvent('wheel',{deltaY:1}));
+    el.scrollTop=450;
+  });
+  await page.getByRole('button',{name:'停止加载'}).waitFor({state:'hidden'});
+  assert.equal(await main.evaluate(el=>el.scrollTop),450);
 });

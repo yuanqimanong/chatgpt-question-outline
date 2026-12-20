@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ChatGPT 提问导航
 // @namespace    chatgpt-question-outline
-// @version      3.0.0
+// @version      3.1.0
 // @author       https://github.com/yuanqimanong
 // @description  在 ChatGPT 对话中查找提问和章节，收藏、连续阅读，并可选优化页面显示和滚动。
 // @match        https://chatgpt.com/*
@@ -44,7 +44,7 @@
 
   const host = document.createElement('div');
   host.id = hostId;
-  host.dataset.version = '3.0.0';
+  host.dataset.version = '3.1.0';
   host.hidden = true;
   const shadow = host.attachShadow({ mode: 'open' });
   const sheet = new CSSStyleSheet();
@@ -326,7 +326,18 @@
     .tools:popover-open { display:flex; flex-direction:column; }
     .tool-body { overflow:auto; overscroll-behavior:contain; scrollbar-width:thin; }
     .tools[data-page="查找"] { margin-block-start:clamp(10px,10vh,112px); max-height:88dvh; }
-    .tools[data-page="查找"] input { position:sticky; top:0; background:var(--outline-paper); }
+    .tools[data-page="查找"] .tool-body { display:flex; flex-direction:column; min-height:0; }
+    .tools[data-page="查找"] :is(input,.note) { flex:none; outline-offset:-2px; }
+    .preview .history-hint { color:var(--muted); font-size:12px; margin:8px 0 0; }
+    .history-scope {
+      display:flex; align-items:center; justify-content:space-between; gap:6px;
+      flex:none; font-size:13px; margin:9px 0 0; padding:6px 6px 6px 10px;
+      border-radius:9px; background:var(--wash); color:var(--muted); line-height:1.5;
+    }
+    .history-scope .tool { color:var(--outline-active); font-weight:600; }
+    .history-scope .tool:hover { color:var(--outline-active); text-decoration:underline; }
+    .history-scope [role=status] { overflow-wrap:anywhere; }
+    .hits { min-height:0; overflow:auto; overscroll-behavior:contain; scrollbar-width:thin; }
     .tool-tabs { display:flex; align-items:center; gap:6px; flex-wrap:wrap; border-bottom:1px solid var(--edge); padding-bottom:14px; margin-bottom:16px; }
     .tool-tabs .tool { font-size:16px; padding:7px 14px; border-radius:10px; }
     .tool-tabs .tool svg { width:20px; height:20px; }
@@ -395,6 +406,12 @@
       .option small { font-size:13px; }
     }
     @media (max-height:360px) {
+      .tools[data-page="查找"] { margin-block-start:8px; max-height:calc(100dvh - 16px); }
+      .tools[data-page="查找"] .tool-tabs { padding-bottom:3px; margin-bottom:4px; }
+      .history-scope { padding:0; margin-top:3px; font-size:12px; }
+      .history-scope .tool { padding:3px; font-size:12px; }
+      .tools[data-page="查找"] .note { margin-block:4px; }
+      .hits:not(:empty) { min-height:4.5em; }
       .tools[data-page="章节"] { max-height:calc(100dvh - 16px); overflow:auto; }
       .chapter-question { display:none; }
     }
@@ -437,7 +454,8 @@
   const previewFooter = document.createElement('div');
   previewFooter.className = 'preview-footer';
   previewFooter.append(positionLabel, readerButton);
-  preview.append(previewQuestion, previewFooter);
+  const historyHint = part('p','history-hint','更早消息可能未加载，可在查找中补载');
+  preview.append(previewQuestion, historyHint, previewFooter);
   const controls = document.createElement('div');
   controls.className = 'controls';
   controls.append(rail, preview);
@@ -507,6 +525,7 @@
   const codeWidget = '[data-client-defined-widget="code_block"]';
   const knownQuestions = new Map();
   let nativeIndex = null;
+  let checkedFirst = null;
   let operation = 0;
   let locating = 0;
 
@@ -607,6 +626,21 @@
   }
 
   const headingSelector = 'h1,h2,h3,h4,h5,h6,[role="heading"]';
+  let chapterChoice;
+
+  function currentChapter(headings, area) {
+    const container = area || scroller;
+    const range = container.scrollHeight - container.clientHeight;
+    const top = area ? targetTop(area) + 20 : scrollViewportTop(container) + jumpOffset;
+    // 末尾几个标题可能都无法滚到顶端。优先保留刚点的章节，自然滚到底时标记最后一节。
+    if (container.scrollTop >= range - 2) {
+      const chosen = chapterChoice?.operation === operation && chapterChoice.heading.deref();
+      if (chosen && headings.includes(chosen) && targetTop(chosen) >= top - 2) return chosen;
+      if (range > 2) return headings.at(-1);
+    }
+    return headings.findLast(el => targetTop(el) <= top + 10);
+  }
+
   function openChapters(index) {
     const entry = questions[index];
     if (!entry) return;
@@ -616,8 +650,7 @@
       .filter(el => !el.closest('.sr-only,pre,code,button,nav,svg,' + hiddenContent) && el.textContent.trim());
     const level = el => Number(el.getAttribute('aria-level') || el.localName[1]) || 2;
     const base = Math.min(...headings.map(level));
-    const top = area ? targetTop(area) + 30 : scrollViewportTop(scroller) + jumpOffset + 10;
-    const current = (area || activeIndex === index) && headings.findLast(el => targetTop(el) <= top);
+    const current = (area || activeIndex === index) && currentChapter(headings, area);
     openTools('章节', () => {
       const heading = part('strong','chapter-title','第 ' + (index + 1) + ' 条提问 · 章节');
       tabs.prepend(heading,part('span','chapter-count',headings.length + ' 节'));
@@ -629,10 +662,12 @@
       for (const el of headings) {
         const depth = Math.min(2, level(el) - base);
         const item = button('', () => {
-          if (!area) return visit(indexFor(entry),el);
-          closeTools();
-          area.scrollTop += targetTop(el) - targetTop(area) - 20;
-          area.focus({preventScroll:true});
+          if (area) {
+            closeTools();
+            area.scrollTop += targetTop(el) - targetTop(area) - 20;
+            area.focus({preventScroll:true});
+          } else visit(indexFor(entry),el);
+          chapterChoice = {operation, heading:new WeakRef(el)};
         }, 'chapter');
         // 标题已有编号时复用原编号，避免“01 一、”或圆点后再跟数字。
         const title = el.textContent.trim();
@@ -665,6 +700,10 @@
     rememberVisit();
     hidePreview();
     operation++;
+    alignAnswer(target);
+  }
+
+  function alignAnswer(target) {
     scroller.scrollTo({top:scroller.scrollTop + targetTop(target) - scrollViewportTop(scroller) - jumpOffset, behavior:'instant'});
     if (!matchMedia('(prefers-reduced-motion: reduce)').matches) {
       target.animate([{backgroundColor:'#f9cc6766'}, {backgroundColor:'transparent'}], 1300);
@@ -698,52 +737,268 @@
       while (i + 1 < mounted.length && before(mounted[i+1].boundary,el)) i++;
       const entry = mounted[i];
       if (!entry || entry.boundary.contains(el) || el.contains(mounted[i+1]?.boundary ?? null) ||
-          (entry.turn && !entry.turn.contains(el)) || el.closest(hiddenContent)) continue;
+          (entry.turn && !entry.turn.contains(el))) continue;
       if (!groups.has(entry)) groups.set(entry,[]);
+      if (el.closest(hiddenContent)) continue;
       groups.get(entry).push(el);
       previous = el;
     }
     return groups;
   }
 
+  // 匹配、摘要和点击复核使用同一份正文规则，避免整块回退时又读到隐藏分支和操作按钮。
+  const searchSkip = hiddenContent + ',.sr-only,:is(button,[role="button"]):not([data-file-reference]),script,style,template';
+  function matchingAnswerText(element, keyword = '') {
+    const raw = element.textContent;
+    if ((keyword && !raw.toLowerCase().includes(keyword)) || element.closest(searchSkip)) return '';
+    const excluded = element.querySelectorAll(searchSkip);
+    if (!excluded.length) return raw;
+    // 一次读取两个排除项之间的文本，避免逐个访问代码高亮产生的大量 span。
+    const range = document.createRange();
+    range.setStart(element, 0);
+    let text = '';
+    let previous;
+    for (const node of excluded) {
+      if (previous?.contains(node)) continue;
+      range.setEndBefore(node);
+      text += range.toString();
+      range.setStartAfter(node);
+      previous = node;
+    }
+    range.setEnd(element, element.childNodes.length);
+    text += range.toString();
+    return text.toLowerCase().includes(keyword) ? text : '';
+  }
+
+  function canLoadEarlier() {
+    return Boolean(nativeIndex || transcript?.hasAttribute('data-rail-chat-transcript') ||
+      questions.some(entry => entry.rowKey));
+  }
+
+  // 先检查字符是否按顺序出现。词中间可能有加粗、链接等标记，不能直接按完整原串排除。
+  function mayMatchMarkdown(raw, keyword) {
+    const lower = raw.toLowerCase();
+    let offset = 0;
+    for (let i = 0; i < keyword.length; i++) {
+      const at = lower.indexOf(keyword[i],offset);
+      if (at < 0) return false;
+      offset = at + 1;
+    }
+    return true;
+  }
+
+  // 只在查找期间把未显示的 Markdown 转为可见文字。既不创建网页节点也不加载链接。
+  function historicalText(raw) {
+    if (!markdownInline.test(raw) && !markdownBlock.test(raw) && !raw.includes('](')) return raw;
+    const parts = [];
+    function read(tokens) {
+      for (const token of tokens) {
+        if (token.type === 'table') {
+          for (const row of [token.header, ...token.rows]) for (const cell of row) read(cell.tokens);
+        } else if (token.items) read(token.items);
+        else if (token.tokens) read(token.tokens);
+        else if (token.type !== 'html' && typeof token.text === 'string') parts.push(token.text);
+        if (/^(paragraph|heading|code|br|space|list_item|table)$/.test(token.type)) parts.push('\n');
+      }
+    }
+    markdownLexer ??= createMarkdownLexer();
+    try {
+      read(markdownLexer(raw,{gfm:true,breaks:true}));
+      return parts.join('').trim();
+    } catch {
+      return raw;
+    }
+  }
+
+  // 屏幕内的结果和历史命中重新挂载后的落点共用同一套段落匹配规则。
+  function* matchingParagraphs(blocks, keyword) {
+    for (const block of blocks) {
+      if (!block.textContent.toLowerCase().includes(keyword)) continue;
+      let found = false;
+      for (const target of block.querySelectorAll('p,li,pre,tr,' + headingSelector)) {
+        if (target.parentElement.closest('li,pre,tr')) continue;
+        const source = matchingAnswerText(target,keyword);
+        if (!source) continue;
+        found = true;
+        yield {target,source};
+      }
+      if (!found) {
+        const source = matchingAnswerText(block,keyword);
+        if (source) yield {target:block,source};
+      }
+    }
+  }
+
+  async function visitHistoricalAnswer(entry, keyword) {
+    closeTools();
+    rememberVisit();
+    readerReturn = null;
+    const request = ++operation;
+    if (!await locateQuestion(entry,request) || request !== operation) return;
+    // 提问会先于富文本出现。只在原会话、原提问下复核；超时则留在该提问。
+    locating = request;
+    try {
+      for (let attempt = 0; attempt < 24 && request === operation; attempt++) {
+        const index = indexFor(entry);
+        if (index < 0 || !scroller || path !== location.pathname) return;
+        const blocks = answerBlocks(questions[index],index);
+        const match = matchingParagraphs(blocks,keyword).next().value;
+        if (match) return alignAnswer(match.target);
+        await new Promise(resolve => setTimeout(resolve,125));
+      }
+    } finally {
+      if (locating === request) locating = 0;
+    }
+  }
+
+  // 未进入时间线的更早消息只能由页面自己补载。限时、分段上翻，不请求会话接口。
+  async function loadEarlier(job, onStep) {
+    const saved = captureScroll();
+    const {container, top, anchor, viewportOffset} = saved;
+    const atEnd = container.scrollHeight - container.clientHeight - top <= 2 && top > 0;
+    const request = ++operation;
+    const current = () => request === operation && container === scroller && container.isConnected &&
+      root?.isConnected && path === location.pathname;
+    const delay = ms => new Promise(resolve => setTimeout(resolve,ms));
+    const started = performance.now();
+    let oldest = getId(questions[0]);
+    const pending = () => transcript?.matches('[aria-busy=true]') ||
+      transcript?.querySelector(':scope > [aria-busy=true],:scope > [role=progressbar]');
+    let stableSince = 0;
+    let pages = 0;
+    locating = request;
+    try {
+      while (!job.cancelled && current() && performance.now() - started < 30000 && pages < 24) {
+        // 没有原生索引的虚拟列表需要逐屏收集可见文字，避免跳过中间的问答。
+        const next = nativeIndex ? 0 : Math.max(0,container.scrollTop - Math.ceil(container.clientHeight * .85));
+        if (next < container.scrollTop) container.scrollTo({top:next,behavior:'instant'});
+        await delay(240);
+        if (!current() || job.cancelled) break;
+        if (indexTimer) refreshIndex();
+        if (!questions.length || !current()) continue;
+        const first = getId(questions[0]);
+        const changed = first !== oldest;
+        if (changed) {
+          oldest = first;
+          pages++;
+        }
+        if (changed || next || container.scrollTop > 2 || pending()) {
+          stableSince = 0;
+          if (changed || !nativeIndex) onStep();
+          continue;
+        }
+        // 页面没有可靠的总页数。只报告最近一次检查的范围，不宣称已取到全部历史。
+        stableSince ||= performance.now();
+        if (performance.now() - stableSince >= 1600) {
+          checkedFirst = first;
+          return '已检查到页首';
+        }
+      }
+      return job.cancelled || !current() ? '已停止' : '本次检查已暂停，可继续加载';
+    } finally {
+      // 停止后不再上翻，给在途的上一页一次更新锚点的机会。
+      for (let i = 0; i < 8 && job.cancelled && current() && pending(); i++) await delay(100);
+      if (current()) {
+        if (indexTimer) refreshIndex();
+        if (atEnd) {
+          container.scrollTo({top:container.scrollHeight,behavior:'instant'});
+          await delay(180);
+          if (current()) container.scrollTo({top:container.scrollHeight,behavior:'instant'});
+        } else if (anchor && indexFor(anchor) >= 0) await locateQuestion(anchor,request,viewportOffset);
+        else container.scrollTo({top,behavior:'instant'});
+      }
+      if (locating === request) locating = 0;
+    }
+  }
+
   function showSearch() {
     const input = part('input');
     input.type = 'search';
-    input.placeholder = '搜索提问、已加载的回答，或输入 #12';
+    input.placeholder = '搜索提问、回答，或输入 #12';
     input.setAttribute('aria-label', '搜索当前对话');
     const note = part('p','note');
     const results = part('div','hits');
-    body.append(input,note,results);
+    const coverage = part('div','history-scope');
+    const status = part('span');
+    status.setAttribute('role','status');
+    const load = button('加载更早消息',toggleLoad);
+    coverage.append(status,load);
+    body.append(input);
+    if (canLoadEarlier()) body.append(coverage);
+    body.append(note,results);
     const scope = transcript || root;
     const more = button('显示更多', () => appendPage(shown + 60));
     let selected = 0, shown = 0, inputTimer = 0, refreshTimer = 0;
     let rows = [], query = '', keyword = '', snapshot = null, groups = null;
     let dirty = false;
+    let scan = null, lastCheck = '';
+    const projected = new Map();
+    const captured = new Map();
 
-    // 缓存只保留打开查找时的节点引用。回答流式更新时，在内容稳定后再合并刷新。
+    function report() {
+      if (!coverage.isConnected) return;
+      const count = questions.length + ' 条提问';
+      const checked = checkedFirst && checkedFirst === getId(questions[0]);
+      status.textContent = scan ? (scan.cancelled ? '正在返回原位置' : '正在上翻，已识别 ' + count) :
+        '已识别 ' + count + ' · ' + (lastCheck || (checked ? '已检查到页首' : '更早消息可能未加载'));
+      load.textContent = scan ? '停止加载' : '加载更早消息';
+      load.title = scan ? '停止上翻，回到原位置' : '自动向上翻页，搜索新增问答后回到原位置';
+    }
+
+    function toggleLoad() {
+      if (scan) {
+        scan.cancelled = true;
+        report();
+        return;
+      }
+      if (!scroller || !scope.isConnected) return;
+      const job = scan = {cancelled:false};
+      checkedFirst = null;
+      render();
+      input.focus({preventScroll:true});
+      job.done = loadEarlier(job,render).then(message => {
+        lastCheck = checkedFirst ? '' : message;
+      }).catch(() => {
+        lastCheck = '加载中断，可重试';
+      }).finally(() => {
+        scan = null;
+        if (input.isConnected) render();
+      });
+    }
+
+    // 只在查找面板打开期间保留分组和匹配结果。流式更新时，在内容稳定后合并刷新。
     const changes = new MutationObserver(records => {
       dirty = true;
       if (records.some(record => record.type !== 'characterData')) groups = null;
       clearTimeout(refreshTimer);
       refreshTimer = setTimeout(() => {
-        if (questions !== snapshot || (keyword && dirty)) render();
+        if (questions !== snapshot || ((keyword || scan) && dirty)) render();
       },350);
     });
     changes.observe(scope,{childList:true, subtree:true, characterData:true, attributes:true,
-      attributeFilter:[...roleAttributes,'data-testid','hidden','inert','aria-hidden','data-turn-key','data-dil-response']});
+      attributeFilter:[...roleAttributes,'role','data-testid','hidden','inert','aria-hidden','data-turn-key','data-dil-response']});
     stopSearch = () => {
+      if (scan) scan.cancelled = true;
       changes.disconnect();
       clearTimeout(inputTimer);
       clearTimeout(refreshTimer);
       stopSearch = null;
     };
 
-    function choose(row) {
+    async function choose(row) {
       if (inputTimer) return render();
+      const value = query;
+      if (scan) {
+        scan.cancelled = true;
+        await scan.done;
+        if (!input.isConnected || inputTimer || value !== query) return;
+      }
       const index = indexFor(row.entry);
-      if (index !== row.index) return render();
-      if (row.target && (!scope.contains(row.target) || row.target.closest(hiddenContent) ||
-          !row.target.textContent.toLowerCase().includes(keyword))) return render();
+      if (index < 0 || !scope.isConnected) return render();
+      if (row.history || (row.target && !scope.contains(row.target))) {
+        return visitHistoricalAnswer(questions[index],keyword);
+      }
+      if (row.target && !matchingAnswerText(row.target,keyword)) return render();
       visit(index,row.target);
     }
 
@@ -753,8 +1008,8 @@
       const end = Math.min(limit, rows.length);
       for (; shown < end; shown++) {
         const row = rows[shown];
-        const label = '第 ' + (row.index+1) + ' 条 · ' + (row.target ? '回答' : '提问');
-        const source = row.target ? row.target.textContent : (keyword && row.entry.raw) || row.entry.text;
+        const label = '第 ' + (row.index+1) + ' 条 · ' + (row.history ? '回答 · 历史' : row.target ? '回答' : '提问');
+        const source = row.source ?? ((keyword && row.entry.raw) || row.entry.text);
         page.append(resultItem(label,source,keyword,() => choose(row)));
       }
       if (shown < rows.length) page.append(more);
@@ -763,15 +1018,29 @@
 
     function matchAnswers(entry,index) {
       const blocks = groups.get(entry);
-      if (!blocks) return;
-      for (const block of blocks) {
-        if (!block.textContent.toLowerCase().includes(keyword)) continue;
-        const count = rows.length;
-        for (const target of block.querySelectorAll('p,li,pre,tr,' + headingSelector)) {
-          if (target.textContent.toLowerCase().includes(keyword) && !target.closest('.sr-only,button,' + hiddenContent) &&
-              !target.parentElement.closest('li,pre,tr')) rows.push({entry,index,target});
+      if (blocks && !blocks.length) return;
+      if (blocks?.some(block => block.textContent.trim())) {
+        if (keyword) for (const match of matchingParagraphs(blocks,keyword)) rows.push({entry,index,...match});
+        // 页面没有提供原文的虚拟列表，在查找面板关闭时释放按屏收集的文本。
+        if (coverage.isConnected && !entry.answers && entry.key) {
+          const text = blocks.map(block => matchingAnswerText(block)).join('\n');
+          captured.set(entry.key,{raw:entry.raw,text});
         }
-        if (count === rows.length) rows.push({entry,index,target:block});
+        return;
+      }
+      if (!keyword) return;
+      const saved = captured.get(entry.key);
+      if (entry.answers) {
+        for (const raw of entry.answers) {
+          if (!projected.has(raw)) {
+            if (!mayMatchMarkdown(raw,keyword)) continue;
+            projected.set(raw,historicalText(raw));
+          }
+          const source = projected.get(raw);
+          if (source.toLowerCase().includes(keyword)) rows.push({entry,index,source,history:true});
+        }
+      } else if (!entry.target?.isConnected && saved && saved.raw === entry.raw && saved.text.toLowerCase().includes(keyword)) {
+        rows.push({entry,index,source:saved.text,history:true});
       }
     }
 
@@ -788,20 +1057,22 @@
       query = value;
       keyword = ordinal ? '' : query;
       rows = [];
+      if (keyword || scan) groups ??= groupAnswers(scope);
       if (ordinal) {
         const index = Number(ordinal[1]) - 1;
         if (snapshot[index]) rows.push({entry:snapshot[index],index});
-      } else {
-        if (query) groups ??= groupAnswers(scope);
-        for (const [index,entry] of snapshot.entries()) {
-          if (!query || (entry.raw || entry.text).toLowerCase().includes(query)) rows.push({entry,index});
-          if (query) matchAnswers(entry,index);
-        }
+      }
+      if (!ordinal || scan) for (const [index,entry] of snapshot.entries()) {
+        if (!ordinal && (!query || (entry.raw || entry.text).toLowerCase().includes(query))) rows.push({entry,index});
+        if (keyword || scan) matchAnswers(entry,index);
       }
       const limit = reset ? 60 : Math.max(60,shown);
       results.replaceChildren();
-      note.textContent = rows.length ? rows.length + ' 条 · ↑ ↓ 选择，回车定位' : '没有匹配项。回答仅搜索已加载部分。';
-      if (reset) body.scrollTop = 0;
+      report();
+      note.textContent = rows.length ? rows.length + ' 条 · ↑ ↓ 选择，回车定位' :
+        scan ? '正在查找，暂时没有匹配项。' : coverage.isConnected && checkedFirst !== getId(questions[0]) ?
+          '没有匹配项。可点「加载更早消息」继续搜索。' : '没有匹配项。';
+      if (reset) results.scrollTop = 0;
       shown = 0;
       appendPage(limit);
       selected = reset ? 0 : Math.max(0, Math.min(selected, shown - 1));
@@ -854,6 +1125,7 @@
       if (!reader.open) return;
       const area = readerArea();
       const max = area.scrollHeight - area.clientHeight;
+      if (chapterChoice && area.scrollTop < max - 2) chapterChoice = null;
       const value = !readingReady ? 0 : max > 0 ? Math.min(100, Math.max(0, Math.round(area.scrollTop * 100 / max))) : 100;
       if (progress.textContent !== value + '%') {
         progress.textContent = value + '%';
@@ -1202,27 +1474,52 @@
     return null;
   }
 
+  // 一条虚拟列表记录可以包含多次追问。首条沿用旧收藏标识，后续提问优先用消息 ID 区分。
+  function promptKey(rowKey, ordinal, messageId) {
+    if (!rowKey || !ordinal) return rowKey;
+    return rowKey + (messageId ? '/message/' + messageId : '/prompt/' + ordinal);
+  }
+
   function collectQuestions(found) {
     // 页面切分支或挂载新轮次时，上一份虚拟列表可能暂时落后于可见提问。
     const fresh = readNativeIndex();
-    nativeIndex = fresh && found.every(item => fresh.layout.turnIndexByKey.has(item.key)) ? fresh : null;
+    nativeIndex = fresh && found.every(item => fresh.layout.turnIndexByKey.has(item.rowKey)) ? fresh : null;
     if (nativeIndex) {
-      const mounted = new Map(found.map(question => [question.key, question]));
-      const indexed = nativeIndex.rows.flatMap(row => {
-        const prompt = row.turn.items.find(item => item.type === 'user-message');
-        if (!prompt) return [];
-        const live = mounted.get(row.rowKey);
-        mounted.delete(row.rowKey);
-        const raw = typeof prompt.message === 'string' ? prompt.message : '';
-        return [{
-          key: row.rowKey,
-          target: live?.target ?? null,
-          boundary: live?.boundary ?? null,
-          turn: live?.turn ?? null,
-          text: summarize(raw) || live?.text || '图片或附件',
-          raw,
-        }];
-      });
+      // 气泡和列表不一定同时带有消息 ID。缺失时仅在同一行内按顺序配对。
+      const mounted = new Map(found.map(q => [promptKey(q.rowKey,q.ordinal),q]));
+      const byMessage = new Map(found.filter(q => q.messageId).map(q => [q.messageId,q]));
+      const indexed = [];
+      for (const {rowKey, turn} of nativeIndex.rows) {
+        let ordinal = 0;
+        let entry;
+        for (const item of turn.items) {
+          if (item.type === 'assistant-message' && entry && !item.hidden && !item.isHidden &&
+              !item.isVisuallyHiddenFromConversation && !item.metadata?.is_visually_hidden_from_conversation &&
+              (!item.phase || item.phase === 'final_answer' || item.phase === 'final')) {
+            entry.references = item.contentReferences;
+            // 只引用当前分支的最终答复，不索引工具、推理、引用元数据或其他对话。
+            const text = typeof item.content === 'string' ? item.content : item.message;
+            if (typeof text === 'string' && text) (entry.answers ??= []).push(text);
+          }
+          if (item.type !== 'user-message') continue;
+          const candidate = byMessage.get(item.messageId) ?? mounted.get(promptKey(rowKey, ordinal));
+          const live = candidate?.rowKey === rowKey &&
+            (!item.messageId || !candidate.messageId || candidate.messageId === item.messageId) ? candidate : null;
+          if (live) mounted.delete(promptKey(rowKey, live.ordinal));
+          const messageId = item.messageId || live?.messageId;
+          const raw = typeof item.message === 'string' ? item.message : live?.raw || '';
+          entry = {
+            key: promptKey(rowKey, ordinal, messageId), rowKey, ordinal, messageId,
+            target: live?.target ?? null,
+            boundary: live?.boundary ?? null,
+            turn: live?.turn ?? null,
+            text: summarize(raw) || live?.text || '图片或附件',
+            raw,
+          };
+          indexed.push(entry);
+          ordinal++;
+        }
+      }
       if (!mounted.size) return indexed;
       nativeIndex = null;
     }
@@ -1530,7 +1827,15 @@
       parent.append(node.cloneNode());
       return;
     }
-    if (node.nodeType !== Node.ELEMENT_NODE || node.matches(readerSkip) || node.style?.display === 'none') return;
+    if (node.nodeType !== Node.ELEMENT_NODE || node.style?.display === 'none') return;
+    if (node.matches(readerSkip)) {
+      // ChatGPT 用按钮包装正文缩略图和文件名。只复制静态内容，排除点击行为和操作文字。
+      if (node.matches('button[data-message-image]')) {
+        const image = node.querySelector('img');
+        if (image && !image.closest(hiddenContent + ',.sr-only')) copyReadingContent(image, parent, range);
+      } else if (node.matches('[data-file-reference]')) parent.append(matchingAnswerText(node));
+      return;
+    }
 
     if ((node.matches(codeWidget) || node.matches('.cm-editor')) && appendCodeWidget(node, parent, codeSources?.get(node))) return;
     if (node.matches('.katex,math')) {
@@ -1543,6 +1848,7 @@
       if (node.closest('a') && node.width <= 32 && node.height <= 32 && node.closest('a').textContent.trim()) return;
       const img = document.createElement('img');
       img.alt = node.alt;
+      if (node.closest('button[data-message-image]') && node.width) img.width = node.width;
       img.src = node.currentSrc;
       parent.append(img);
       return;
@@ -1570,11 +1876,12 @@
 
   function findMountedQuestion(question) {
     if (question.target?.isConnected && root?.contains(question.target)) return question;
-    if (!question.key || !transcript?.isConnected) return null;
-    const turn = transcript.querySelector(`[data-turn-key="${CSS.escape(question.key)}"]`);
+    if (!question.rowKey || !transcript?.isConnected) return null;
+    const turn = transcript.querySelector(`[data-turn-key="${CSS.escape(question.rowKey)}"]`);
     if (!turn) return null;
-    const live = readQuestions(turn).find(entry => entry.key === question.key);
-    return live ? { ...question, ...live } : null;
+    const live = readQuestions(turn).find(entry => question.messageId && entry.messageId ?
+      entry.messageId === question.messageId : entry.ordinal === question.ordinal);
+    return live ? { ...question, ...live, key:question.key } : null;
   }
 
   function indexFor(question) {
@@ -1618,7 +1925,7 @@
     }
   }
 
-  function rememberReaderScroll() {
+  function captureScroll() {
     const top = scroller.scrollTop;
     const viewportTop = scrollViewportTop(scroller);
     let anchor = null;
@@ -1643,10 +1950,13 @@
   }
 
   function answerRangeFor(question, index) {
-    const next = questions[index + 1]?.boundary;
+    const following = questions[index + 1];
+    // 刚跳到未挂载的追问时，索引可能还没来得及更新下一条的 DOM 引用。
+    const next = question.turn && following?.rowKey === question.rowKey ?
+      findMountedQuestion(following)?.boundary : following?.boundary;
     const range = document.createRange();
     range.setStartAfter(question.boundary);
-    if (questions[index + 1] && question.turn && (nativeIndex || !next?.isConnected)) {
+    if (following && question.turn && !question.turn.contains(next) && (nativeIndex || !next?.isConnected)) {
       range.setEnd(question.turn, question.turn.childNodes.length);
     } else if (next?.isConnected && root.contains(next)) range.setEndBefore(next);
     else range.setEnd(root, root.childNodes.length);
@@ -1654,9 +1964,7 @@
   }
 
   async function prepareAnswer(entry, question, request) {
-    const turn = nativeIndex?.rows.find(row => row.rowKey === entry.key);
-    const message = turn?.turn.items.findLast(item => item.type === 'assistant-message');
-    const refs = message?.contentReferences;
+    const refs = entry.references;
     const needsRichBody = Array.isArray(refs) && refs.some(ref => ref.type === 'dil');
     const codes = needsRichBody ? refs.filter(ref => ref.category === 'code_block') : [];
 
@@ -1709,7 +2017,7 @@
     if (!turn || turn === root || turn === scroller || turn === transcript || !root.contains(turn) ||
         turn.hasAttribute('popover') || !turn.clientWidth || turn.querySelector('main,form textarea')) return null;
     if (questions.some(entry => entry.target && entry.target !== question.target && turn.contains(entry.target))) return null;
-    if (turn.querySelectorAll(virtualTurn).length > 1) return null;
+    if (turn.querySelectorAll(virtualTurn).length > 1 || turn.querySelectorAll(bubble).length > 1) return null;
     return turn;
   }
 
@@ -1832,7 +2140,7 @@
     const request = ++operation;
     const live = findMountedQuestion(entry);
     if (!switching) readerReturn = null;
-    if (!live && scroller && !readerReturn) readerReturn = rememberReaderScroll();
+    if (!live && scroller && !readerReturn) readerReturn = captureScroll();
     readingReady = false;
     readerBar(index);
     readerQuestion = entry;
@@ -1919,6 +2227,7 @@
 
   function readQuestions(scope = root) {
     const entries = new Map();
+    const ordinals = new Map();
     for (const node of scope.querySelectorAll(marker)) {
       // 外层角色标记经常已经收录了同一个气泡。
       if (entries.has(node)) continue;
@@ -1934,8 +2243,9 @@
       const turn = node.closest(turnBoundary) ?? outerRole ?? labelContainer ?? node;
       if (turn === root || !root.contains(turn) || turn.closest(hiddenContent)) continue;
 
-      const message = turn.matches(bubble) ? turn : (
-        turn.querySelector(bubble) ?? outerRole ?? turn.querySelector(userRole) ?? turn
+      const unit = role ?? (node.matches(bubble) ? node : turn);
+      const message = unit.matches(bubble) ? unit : (
+        unit.querySelector(bubble) ?? outerRole ?? turn.querySelector(userRole) ?? turn
       );
       if (entries.has(message) || message.closest(hiddenContent)) continue;
       const content = message.querySelector('[data-message-content],.whitespace-pre-wrap') ?? message;
@@ -1944,9 +2254,13 @@
       if (!text && !turn.querySelector('img,[data-testid*="attachment"],a[download]')) continue;
       const boundary = outerRole?.contains(message) ? outerRole : message;
       const row = message.closest(virtualTurn);
-      const key = row?.dataset.turnKey ?? boundary.getAttribute('data-message-id') ??
-        turn.getAttribute('data-turn-id') ?? turn.getAttribute('data-testid');
-      entries.set(message, { key, target: message, boundary, turn: row, raw, text: text || '图片或附件' });
+      const rowKey = row?.dataset.turnKey;
+      const messageId = boundary.dataset.acceptedPromptId || boundary.dataset.messageId || boundary.dataset.chatgptSearchMessageIds;
+      const ordinal = ordinals.get(row || turn) || 0;
+      ordinals.set(row || turn, ordinal + 1);
+      const key = rowKey ? promptKey(rowKey, ordinal, messageId) : messageId ||
+        promptKey(turn.getAttribute('data-turn-id') ?? turn.getAttribute('data-testid'), ordinal);
+      entries.set(message, { key, rowKey, ordinal, messageId, target: message, boundary, turn: row, raw, text: text || '图片或附件' });
     }
     return [...entries.values()];
   }
@@ -2016,6 +2330,7 @@
     if (!scroller || !ticks.length || !root?.isConnected) return;
     const positions = getGeometry();
     const top = scroller.scrollTop;
+    if (chapterChoice && !reader.open && top < positions.range - 2) chapterChoice = null;
     const index = currentQuestion(top, positions);
     if (index !== activeIndex) {
       revealTick(index);
@@ -2050,7 +2365,7 @@
       let value;
       if (question.target?.isConnected) value = pageTop(question.target);
       else {
-        const top = layout?.topOffsetsPx[layout.turnIndexByKey.get(question.key)];
+        const top = layout?.topOffsetsPx[layout.turnIndexByKey.get(question.rowKey)];
         if (!Number.isFinite(top)) return question.offset ?? 0;
         if (origin === undefined) {
           // readNativeIndex 已确认第一个挂载轮次属于这份布局。
@@ -2229,6 +2544,7 @@
     const index = Number(tick.dataset.index);
     if (!questions[index] || previewIndex === index || reader.open || toolPage) return;
     excerpt.textContent = questions[index].text;
+    historyHint.hidden = !canLoadEarlier() || checkedFirst === getId(questions[0]);
     previewIndex = index;
     const starred = stars.has(getId(questions[index]));
     starButton.setAttribute('aria-pressed',String(starred));
@@ -2442,6 +2758,7 @@
       pinGeneration++;
     }
     nativeIndex = null;
+    checkedFirst = null;
     path = pathname;
     bindScroller(null);
     root = nextRoot;
@@ -2457,7 +2774,8 @@
       attributeOldValue: true,
       attributeFilter: [
         ...roleAttributes, conversationAttr, 'data-testid', 'data-user-message-bubble', 'data-chatgpt-search-unit-key',
-        'data-chatgpt-search-message-ids', 'data-turn-key', 'data-turn-id', 'hidden', 'aria-hidden', 'inert',
+        'data-chatgpt-search-message-ids', 'data-accepted-prompt-id', 'data-message-id', 'data-turn-key', 'data-turn-id',
+        'hidden', 'aria-hidden', 'inert',
       ],
     });
     refreshIndex();
