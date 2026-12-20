@@ -329,7 +329,8 @@
     .tools[data-page="查找"] { margin-block-start:clamp(10px,10vh,112px); max-height:88dvh; }
     .tools[data-page="查找"] .tool-body { display:flex; flex-direction:column; min-height:0; }
     .tools[data-page="查找"] :is(input,.note) { flex:none; outline-offset:-2px; }
-    .preview .history-hint { color:var(--muted); font-size:12px; margin:8px 0 0; }
+    .preview .answer-hint { color:var(--muted); font-size:12px; margin:8px 0 0; }
+    .preview .answer-hint:empty { display:none; }
     .history-scope {
       display:flex; align-items:center; justify-content:space-between; gap:6px;
       flex:none; font-size:13px; margin:9px 0 0; padding:6px 6px 6px 10px;
@@ -455,8 +456,8 @@
   const previewFooter = document.createElement('div');
   previewFooter.className = 'preview-footer';
   previewFooter.append(positionLabel, readerButton);
-  const historyHint = part('p','history-hint','更早消息可能未加载，可在查找中补载');
-  preview.append(previewQuestion, historyHint, previewFooter);
+  const answerHint = part('p','answer-hint');
+  preview.append(previewQuestion, answerHint, previewFooter);
   const controls = document.createElement('div');
   controls.className = 'controls';
   controls.append(rail, preview);
@@ -629,6 +630,28 @@
     return blocks;
   }
 
+  function isLinkIcon(image) {
+    const link = image.closest('a');
+    return link && image.width <= 32 && image.height <= 32 && link.textContent.trim();
+  }
+
+  // 纯图片回答可能没有文字块。只统计当前提问范围内的正文图片。
+  function answerImageHint(entry, index, area) {
+    let count = 0;
+    if (area === readerView) {
+      count = readerContent.querySelectorAll(':scope > section img').length;
+    } else if (entry.boundary?.isConnected) {
+      const range = answerRangeFor(entry, index);
+      const scope = entry.turn ?? range.commonAncestorContainer;
+      for (const image of scope.getElementsByTagName('img')) {
+        if (!range.intersectsNode(image) || image.closest('.sr-only')) continue;
+        const inline = image.closest('.markdown,' + richResponse) && !image.closest(readerSkip);
+        if ((inline || image.closest(imageButton)) && isDisplayed(image) && !isLinkIcon(image)) count++;
+      }
+    }
+    return count ? '回答含 ' + count + ' 张图片' : '';
+  }
+
   const headingSelector = 'h1,h2,h3,h4,h5,h6,[role="heading"]';
   let chapterChoice;
 
@@ -688,8 +711,9 @@
       body.append(list);
       if (current) list.querySelector('[aria-current]')?.scrollIntoView({block:'nearest'});
       if (!headings.length) {
-        body.append(part('p','note',blocks.length ?
-          '这条回答没有可识别的章节标题。' : '这条回答尚未载入。可以在轻量阅读中载入后查看章节。'));
+        const images = answerImageHint(entry, index, area);
+        body.append(part('p','note',images ? images + '，没有可跳转的章节标题。' :
+          '暂未找到可跳转的章节标题。'));
         if (!area) body.append(button('打开轻量阅读', () => {
           closeTools();
           void openReader(indexFor(entry));
@@ -943,8 +967,9 @@
       if (!coverage.isConnected) return;
       const count = questions.length + ' 条提问';
       const checked = checkedFirst && checkedFirst === getId(questions[0]);
+      const detail = lastCheck || (checked ? '已检查到页首' : '');
       status.textContent = scan ? (scan.cancelled ? '正在返回原位置' : '正在上翻，已识别 ' + count) :
-        '已识别 ' + count + ' · ' + (lastCheck || (checked ? '已检查到页首' : '更早消息可能未加载'));
+        '已识别 ' + count + (detail ? ' · ' + detail : '');
       load.textContent = scan ? '停止加载' : '加载更早消息';
       load.title = scan ? '停止上翻，回到原位置' : '自动向上翻页，搜索新增问答后回到原位置';
     }
@@ -1850,7 +1875,7 @@
 
     if (node.localName === 'img' && node.complete && node.naturalWidth &&
         /^(?:https:|blob:|data:image\/)/i.test(node.currentSrc)) {
-      if (node.closest('a') && node.width <= 32 && node.height <= 32 && node.closest('a').textContent.trim()) return;
+      if (isLinkIcon(node)) return;
       const img = document.createElement('img');
       img.alt = node.alt;
       if (node.closest(imageButton) && node.width) img.width = node.width;
@@ -2574,7 +2599,7 @@
     const index = Number(tick.dataset.index);
     if (!questions[index] || previewIndex === index || reader.open || toolPage) return;
     excerpt.textContent = questions[index].text;
-    historyHint.hidden = !canLoadEarlier() || checkedFirst === getId(questions[0]);
+    answerHint.textContent = answerImageHint(questions[index], index);
     previewIndex = index;
     const starred = stars.has(getId(questions[index]));
     starButton.setAttribute('aria-pressed',String(starred));

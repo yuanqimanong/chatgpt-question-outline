@@ -1082,6 +1082,41 @@ async function galleryFixture(t, html) {
       ${followUp('b','Second')}${gallery('C')}</article></section></main>`,'article { min-height:1800px }');
 }
 
+test('preview and chapters describe only the images in the selected answer, including in the reader', async t => {
+  const page = await galleryFixture(t, gallery('A') + gallery('B') +
+    `<div aria-hidden="true">${gallery('Hidden')}</div>`);
+  const preview = page.locator('.preview');
+  const ticks = page.locator('.tick');
+  await ticks.first().hover();
+  assert.match(await preview.innerText(), /回答含 2 张图片/);
+  await ticks.nth(1).hover();
+  assert.match(await preview.innerText(), /回答含 1 张图片/);
+  assert.doesNotMatch(await preview.innerText(), /更早消息|补载|未加载/);
+  await preview.getByText('章节', { exact: true }).click();
+  const note = page.locator('.tools .note');
+  assert.match(await note.innerText(), /回答含 1 张图片.*章节标题/);
+  assert.doesNotMatch(await note.innerText(), /尚未载入|没有内容/);
+  await page.getByRole('button', { name: '打开轻量阅读' }).click();
+  await page.locator('.reader-content img[alt="C"]').waitFor();
+  await page.locator('.reader-header').getByText('章节').click();
+  assert.match(await note.innerText(), /回答含 1 张图片.*章节标题/);
+});
+
+test('image hints exclude prompt attachments, controls and other replies without guessing loading state', async t => {
+  const page = await galleryFixture(t, `<div class="markdown">
+    <button><img alt="Icon" src="${previewPixel}"></button>
+    <a href="#source"><img alt="Site" src="${previewPixel}" width="16">Source</a>
+  </div>`);
+  await page.locator('[data-user-message-bubble]').first().evaluate((el, src) => {
+    el.insertAdjacentHTML('beforeend', `<button data-message-image><img src="${src}"></button>`);
+  }, previewPixel);
+  const preview = page.locator('.preview');
+  await page.locator('.tick').first().hover();
+  assert.doesNotMatch(await preview.innerText(), /张图片|更早消息|未加载/);
+  await preview.getByText('章节', { exact: true }).click();
+  assert.doesNotMatch(await page.locator('.tools .note').innerText(), /张图片|尚未载入|没有内容/);
+});
+
 test('the reader keeps two generated images in order and leaves the next follow-up and controls out', async t => {
   const page = await galleryFixture(t, gallery('A') +
     `<div aria-hidden="true">${gallery('Hidden')}</div>` + gallery('B') +
@@ -1330,8 +1365,10 @@ test('history loading follows multiple prepends, preserves the latest query and 
   const anchor=page.locator('[data-turn-key=alpha-2]');
   const before=(await anchor.boundingBox()).y;
   await page.locator('.tick').last().hover();
-  assert.match(await page.locator('.preview').innerText(),/可能未加载/);
+  assert.doesNotMatch(await page.locator('.preview').innerText(),/更早消息|未加载|补载/);
   await openSearch(page);
+  assert.match(await page.locator('.history-scope [role=status]').innerText(),/已识别 6 条提问/);
+  assert.doesNotMatch(await page.locator('.history-scope').innerText(),/未加载/);
   const search=page.getByRole('searchbox');
   await search.fill('Old answer 1');
   await page.getByRole('button',{name:'加载更早消息'}).click({timeout:1500});
