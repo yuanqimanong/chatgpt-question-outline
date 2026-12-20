@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ChatGPT 提问导航
 // @namespace    chatgpt-question-outline
-// @version      3.1.0
+// @version      3.2.0
 // @author       https://github.com/yuanqimanong
 // @description  在 ChatGPT 对话中查找提问和章节，收藏、连续阅读，并可选优化页面显示和滚动。
 // @match        https://chatgpt.com/*
@@ -44,7 +44,7 @@
 
   const host = document.createElement('div');
   host.id = hostId;
-  host.dataset.version = '3.1.0';
+  host.dataset.version = '3.2.0';
   host.hidden = true;
   const shadow = host.attachShadow({ mode: 'open' });
   const sheet = new CSSStyleSheet();
@@ -261,6 +261,7 @@
       background: color-mix(in srgb, var(--outline-ink) 8%, var(--outline-paper));
     }
     .reader-content img { display: block; max-width: 100%; height: auto; }
+    .reader-content .generated-image { margin-block: 16px; border-radius: 16px; }
     .reader-content a img { display: inline-block; vertical-align: middle; }
     .reader-table { overflow: auto; margin-block: .8em; }
     .reader-content .question {
@@ -522,6 +523,9 @@
   ].join(',');
   const virtualTurn = '[data-turn-key]';
   const richResponse = '[data-dil-response]';
+  const generatedGallery = '[data-testid="generated-image-gallery"]';
+  const generatedPreview = 'button[data-testid="generated-image-preview"]';
+  const imageButton = 'button[data-message-image],' + generatedPreview;
   const codeWidget = '[data-client-defined-widget="code_block"]';
   const knownQuestions = new Map();
   let nativeIndex = null;
@@ -1829,10 +1833,11 @@
     }
     if (node.nodeType !== Node.ELEMENT_NODE || node.style?.display === 'none') return;
     if (node.matches(readerSkip)) {
-      // ChatGPT 用按钮包装正文缩略图和文件名。只复制静态内容，排除点击行为和操作文字。
-      if (node.matches('button[data-message-image]')) {
-        const image = node.querySelector('img');
-        if (image && !image.closest(hiddenContent + ',.sr-only')) copyReadingContent(image, parent, range);
+      // 消息缩略图和生成图片使用不同的预览按钮。只取预览图，跳过编辑、分享等控件。
+      if (node.matches(imageButton)) {
+        for (const image of node.querySelectorAll('img')) {
+          if (!image.closest('.sr-only') && isDisplayed(image)) copyReadingContent(image, parent, range);
+        }
       } else if (node.matches('[data-file-reference]')) parent.append(matchingAnswerText(node));
       return;
     }
@@ -1848,7 +1853,9 @@
       if (node.closest('a') && node.width <= 32 && node.height <= 32 && node.closest('a').textContent.trim()) return;
       const img = document.createElement('img');
       img.alt = node.alt;
-      if (node.closest('button[data-message-image]') && node.width) img.width = node.width;
+      if (node.closest(imageButton) && node.width) img.width = node.width;
+      if (node.closest(generatedPreview)) img.className = 'generated-image';
+      if (node.referrerPolicy) img.referrerPolicy = node.referrerPolicy;
       img.src = node.currentSrc;
       parent.append(img);
       return;
@@ -1963,17 +1970,38 @@
     return range;
   }
 
+  // 虚拟列表可能先插入画廊，随后才给预览图分配 blob 地址。只等待本条提问范围内的图片。
+  function pendingGallery(range) {
+    for (const gallery of range.commonAncestorContainer.querySelectorAll(generatedGallery)) {
+      if (!range.intersectsNode(gallery) || gallery.closest('.sr-only') || !isDisplayed(gallery)) continue;
+      const buttons = gallery.querySelectorAll(generatedPreview);
+      if (!buttons.length) return true;
+      for (const button of buttons) {
+        if (button.closest('.sr-only') || !isDisplayed(button)) continue;
+        const images = button.querySelectorAll('img');
+        if (!images.length || [...images].some(image => isDisplayed(image) && (!image.complete || !image.naturalWidth))) return true;
+      }
+    }
+    return false;
+  }
+
   async function prepareAnswer(entry, question, request) {
     const refs = entry.references;
     const needsRichBody = Array.isArray(refs) && refs.some(ref => ref.type === 'dil');
     const codes = needsRichBody ? refs.filter(ref => ref.category === 'code_block') : [];
 
-    for (let attempt = 0; attempt < 36; attempt++) {
+    const attempts = 36;
+    for (let attempt = 0; attempt < attempts; attempt++) {
       if (request !== operation || !reader.open) return null;
       if (!question.boundary.isConnected) question = findMountedQuestion(entry);
       if (!question?.boundary?.isConnected) return null;
       const range = answerRangeFor(question, indexFor(entry));
-      if (!needsRichBody) return { question, range, native: nativeTurn(question, range) };
+      const imagesPending = pendingGallery(range);
+      if (imagesPending && attempt + 1 < attempts) {
+        await new Promise(resolve => window.setTimeout(resolve, 150));
+        continue;
+      }
+      if (!needsRichBody) return { question, range, imagesPending, native: nativeTurn(question, range) };
 
       // 富文本轮次先挂载标题和占位，正文和代码控件随后才插入。
       const body = [...range.commonAncestorContainer.querySelectorAll(richResponse)]
@@ -1988,7 +2016,7 @@
           const source = codes[index].data?.content;
           if (typeof source === 'string') codeSources.set(widget, source);
         });
-        return { question, range, codeSources };
+        return { question, range, codeSources, imagesPending };
       }
       await new Promise(resolve => window.setTimeout(resolve, 150));
     }
@@ -2184,7 +2212,9 @@
     readerContent.dataset.baseSize = textStyle.fontSize;
     applyPreferences();
     for (const child of range.commonAncestorContainer.childNodes) copyReadingContent(child, answer, range, codeSources);
-    if (!answer.textContent.trim() && !answer.querySelector('img,hr')) {
+    if (prepared.imagesPending) {
+      answer.append(part('p', '', '有图片尚未载入，请稍后点「刷新正文」或「定位原文」查看。'));
+    } else if (!answer.textContent.trim() && !answer.querySelector('img,hr')) {
       const status = document.createElement('p');
       status.textContent = '这条提问暂时没有已加载的回答。';
       answer.append(status);
