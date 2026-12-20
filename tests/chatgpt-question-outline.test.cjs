@@ -1068,6 +1068,96 @@ test('rebuilt answers keep message images and searchable file labels without cop
   assert.doesNotMatch(await page.locator('.hit').textContent(), /Download/);
 });
 
+const previewPixel = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==';
+const gallery = (name, src = previewPixel) => `<div data-response-body>
+  <div data-testid="generated-image-gallery"><div data-image-preview-tile>
+    <button data-testid="generated-image-preview" aria-hidden="false" onclick="void 0">
+      ${src ? `<img alt="${name}" src="${src}" width="480" onload="void 0">` : ''}</button>
+    <button>Edit</button><button>Share<img alt="Icon" src="${previewPixel}"></button>
+  </div></div></div>`;
+
+async function galleryFixture(t, html) {
+  return fixture(t,`<main ${timeline}><section ${transcript}="alpha" data-rail-chat-transcript>
+    <article data-turn-key="g">${followUp('a','First')}${html}
+      ${followUp('b','Second')}${gallery('C')}</article></section></main>`,'article { min-height:1800px }');
+}
+
+test('the reader keeps two generated images in order and leaves the next follow-up and controls out', async t => {
+  const page = await galleryFixture(t, gallery('A') +
+    `<div aria-hidden="true">${gallery('Hidden')}</div>` + gallery('B') +
+    `<button><img alt="Avatar" src="${previewPixel}"></button>`);
+  await page.locator('.tick').first().hover();
+  await page.locator('.reader-button').click();
+  const answer = page.locator('.reader-content > section');
+  await answer.waitFor();
+  const images = () => answer.locator('img').evaluateAll(list => list.map(i=>i.alt));
+  assert.deepEqual(await images(), ['A','B']);
+  assert.equal((await answer.textContent()).trim(),'');
+  assert.equal(await answer.locator('button,[role=button],a,[onclick],[onload]').count(),0);
+  assert.equal((await answer.locator('img').first().boundingBox()).width,480);
+  await page.locator('.reader-header').getByText('下一条').click();
+  await page.locator('.reader-content .question').filter({hasText:'Second'}).waitFor();
+  assert.deepEqual(await images(), ['C']);
+  await page.locator('.reader-header').getByText('上一条').click();
+  await page.locator('.reader-content .question').filter({hasText:'First'}).waitFor();
+  assert.deepEqual(await images(), ['A','B']);
+});
+
+test('the reader waits for a delayed generated preview and uses the page blob without copying handlers', async t => {
+  const page = await galleryFixture(t, gallery('A') + gallery('B',''));
+  await page.locator('.tick').first().hover();
+  await page.locator('.reader-button').click();
+  const source = page.locator('main [data-testid="generated-image-preview"]').nth(1);
+  await source.evaluate(async (button,src) => {
+    const image = document.createElement('img');
+    image.alt = 'B';
+    button.append(image);
+    await new Promise(resolve => setTimeout(resolve,200));
+    image.src = URL.createObjectURL(await (await fetch(src)).blob());
+  },previewPixel);
+  const answer = page.locator('.reader-content > section');
+  await answer.locator('img[alt="B"]').waitFor({timeout:2500});
+  assert.equal(await answer.locator('img').count(),2);
+  assert.equal(await answer.locator('img[alt="B"]').evaluate(img=>img.complete && img.naturalWidth && img.src.startsWith('blob:')),true);
+  assert.doesNotMatch(await answer.textContent(),/没有已加载|Edit|Share/);
+});
+
+test('a gallery timeout keeps ready images and refreshing recovers the missing preview', async t => {
+  const page = await galleryFixture(t, gallery('A') + gallery('B', ''));
+  await page.locator('.tick').first().hover();
+  await page.locator('.reader-button').click();
+  const answer = page.locator('.reader-content > section');
+  await answer.getByText('有图片尚未载入').waitFor({ timeout: 10000 });
+  const images = () => answer.locator('img').evaluateAll(list => list.map(image => image.alt));
+  assert.deepEqual(await images(), ['A']);
+  assert.doesNotMatch(await answer.textContent(), /没有已加载/);
+
+  await page.locator('main [data-testid="generated-image-preview"]').nth(1).evaluate((button, src) => {
+    const image = new Image();
+    image.alt = 'B';
+    image.src = src;
+    button.append(image);
+  }, previewPixel);
+  await page.locator('.reader-header').getByText('刷新正文').click();
+  await answer.locator('img[alt="B"]').waitFor();
+  assert.deepEqual(await images(), ['A', 'B']);
+  assert.doesNotMatch(await answer.textContent(), /尚未载入|没有已加载/);
+});
+
+test('an unfinished generated preview does not block or overwrite the next answer', async t => {
+  const page = await galleryFixture(t, gallery('A',''));
+  await page.locator('.tick').first().hover();
+  await page.locator('.reader-button').click();
+  await page.locator('.reader-header').getByText('下一条').click();
+  const answer = page.locator('.reader-content > section');
+  await answer.locator('img[alt="C"]').waitFor({timeout:1500});
+  await page.locator('main [data-testid="generated-image-preview"]').first().evaluate((button,src) => {
+    button.innerHTML = `<img alt="A" src="${src}">`;
+  },previewPixel);
+  await page.waitForTimeout(350);
+  assert.deepEqual(await answer.locator('img').evaluateAll(list=>list.map(i=>i.alt)),['C']);
+});
+
 test('answer search excludes nested hidden text and controls from matches and snippets', async t => {
   const page = await fixture(t, article(`
     <div class="markdown">
